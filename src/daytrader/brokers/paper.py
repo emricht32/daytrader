@@ -29,6 +29,8 @@ class PaperBroker:
     The fill model aims to be pessimistic, because optimistic backtests lose real money:
     - Entries fill at the NEXT bar's open (you can't trade the close you just saw), and
       only on a bar starting before the order's ``expires_at``; otherwise it's canceled.
+      A limit entry fills at the open (plus slippage) capped at the limit, or later in
+      the bar at the limit if price trades through it; otherwise it keeps waiting.
     - Flatten requests are market exits that fill at that symbol's NEXT bar's open, never
       at a remembered (possibly stale) price. No next bar = still open (unresolved).
     - Market fills (entry, stop, flatten) pay slippage. Take-profit limits don't.
@@ -100,8 +102,10 @@ class PaperBroker:
         if order is not None:
             if _expired(order, bar.ts):
                 self._canceled.append((order, "expired"))
+            elif (price := self._entry_price(order, bar)) is not None:
+                self._open(order, bar, price)
             else:
-                self._open(order, bar)
+                self._pending[bar.symbol] = order  # limit not reached: keep waiting
         position = self._positions.get(bar.symbol)
         if position is None:
             return
@@ -117,8 +121,17 @@ class PaperBroker:
 
     # -- internals ---------------------------------------------------------
 
-    def _open(self, order: BracketOrder, bar: Bar) -> None:
-        price = self._slip(bar.open, buying=order.side is Side.LONG)
+    def _entry_price(self, order: BracketOrder, bar: Bar) -> float | None:
+        sign = order.side.sign
+        market = self._slip(bar.open, buying=order.side is Side.LONG)
+        if order.limit is None:
+            return market
+        if (order.limit - bar.open) * sign >= 0:  # marketable at the open
+            return market if (order.limit - market) * sign >= 0 else order.limit
+        extreme = bar.low if sign > 0 else bar.high
+        return order.limit if _through(extreme, order.limit, -sign) else None
+
+    def _open(self, order: BracketOrder, bar: Bar, price: float) -> None:
         commission = order.qty * self._config.commission_per_share
         self._realized -= commission
         self._positions[order.symbol] = Position(

@@ -35,7 +35,7 @@ def test_breakout_then_stop_is_traded_and_journaled():
         engine.run(stopped_out_day())
         (trade,) = engine.trades
         assert trade.exit_reason == "stop"
-        assert trade.qty == 50  # 125 risk / 2.5 per share
+        assert trade.qty == 45  # 125 risk / 2.75 per share: sized at the 101.75 entry limit, not 101.50
         assert trade.r_multiple == pytest.approx(-1.0, abs=0.01)
         assert len(journal.trades()) == 1
 

@@ -99,7 +99,10 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
   crashed bot still has protected positions.
 * **Paper fills lean pessimistic.** Entries and flatten exits fill at the next bar's open,
   market fills pay slippage, and a bar that touches both stop and target counts as a stop.
-  Known exception: a take-profit fills when price merely touches the target.
+  Entries are limits 0.1 R past the signal price (`entry_limit_r`), and size assumes the
+  fill is at that limit, so a worse fill still can't lose more than the per-trade risk.
+  Resting limits (take-profits, an entry limit the open missed) fill only when price
+  trades through them by a tick, not on a touch.
 * **Order-independent minutes.** Bars are processed a whole minute at a time, decided at the
   minute's end. A minute closes once every held symbol has reported (or 2 bar-minutes pass).
   In `paper`, the wall clock is the authority: every bar already received is ingested
@@ -113,7 +116,7 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
 
 | Rule | Default |
 |---|---|
-| Risk per trade | 0.5% of equity |
+| Risk per trade | 0.5% of equity, sized from the entry limit (0.1 R worse than the signal) |
 | Max notional per position | 25% of equity |
 | Daily loss kill switch | −2% → stop for the day, market exits on the next bars |
 | Max open positions / trades per day | 2 / 4 |
@@ -127,7 +130,6 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 
 ## Known simplifications
 
-* Market holidays are not modeled (PDT window counts weekdays).
 * Cash-account settlement (T+1) is not modeled; use a margin account or keep size small.
 * Intrabar order of high/low is unknown; the stop-first assumption is deliberate.
 * Pending (unfilled) entries are not persisted: a crash drops them, which is the safe side.

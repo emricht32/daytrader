@@ -109,7 +109,6 @@ def test_target_traded_through_by_one_tick_fills_at_the_limit():  # guard
 # -- R2b: entries are marketable limits; size assumes the worst (limit) fill --------------
 
 
-@xfail
 def test_entry_limit_is_a_tenth_of_r_beyond_the_signal_and_sizing_uses_it():
     decision = early_risk().evaluate(SIGNAL, FLAT, at("10:00", date(2026, 1, 5)))
     assert decision.entry_limit == pytest.approx(101.75)  # 101.50 + 0.1 x 2.50
@@ -120,7 +119,6 @@ def limit_order(limit: float = 100.5) -> BracketOrder:
     return BracketOrder("TEST", Side.LONG, 10, stop=99.0, target=104.0, limit=limit)
 
 
-@xfail
 def test_limit_entry_waits_while_price_is_above_the_limit_then_fills_at_it():
     broker = PaperBroker(NO_SLIP)
     broker.submit_bracket(limit_order())
@@ -130,7 +128,6 @@ def test_limit_entry_waits_while_price_is_above_the_limit_then_fills_at_it():
     assert broker.positions()[0].entry_price == 100.5
 
 
-@xfail
 @pytest.mark.parametrize("open_, filled", [(100.2, 100.2 * 1.001), (100.45, 100.5)])
 def test_marketable_limit_fills_at_the_open_plus_slippage_capped_at_the_limit(open_, filled):
     broker = PaperBroker(PaperConfig(slippage_bps=10))
@@ -139,7 +136,6 @@ def test_marketable_limit_fills_at_the_open_plus_slippage_capped_at_the_limit(op
     assert broker.positions()[0].entry_price == pytest.approx(filled)
 
 
-@xfail
 def test_stop_loss_stays_within_the_risk_budget_when_the_entry_fills_worse_than_the_signal():
     worse_fill = make_bar("09:46", 101.7, 101.8, 101.6, 101.7)  # signal said 101.50
     stopped = make_bar("09:47", 101.5, 101.6, 98.9, 99.2)  # trades through the 99 stop, no gap

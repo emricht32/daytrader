@@ -1,6 +1,7 @@
 """Live-mode wiring: resuming from the journal and running off an async feed."""
 
 import asyncio
+import math
 import os
 from dataclasses import replace
 from datetime import timedelta
@@ -81,9 +82,14 @@ def test_resume_restores_equity_and_entry_history(tmp_path):
         assert journal.realized_pnl() == pytest.approx(loss)
         assert len(journal.entry_days()) == 1
         resumed = build_engine(Settings(), journal, resume=True)
+        equity = resumed._broker.account().equity
+        assert equity == pytest.approx(Settings().paper.starting_cash + loss)
         tuesday = [replace(bar, ts=bar.ts + timedelta(days=1)) for bar in stopped_out_day()]
         resumed.run(tuesday)  # replaying Monday would be rejected as stale
-        assert resumed.trades[0].qty < first.trades[0].qty  # sized off the smaller equity
+        # Sized off the resumed equity. The two days' sizes can round to the same share count,
+        # so pin the formula instead: entry limit 101.50 + 0.1 x 2.50 = 101.75, stop 99.00.
+        risk_budget = equity * Settings().risk.risk_per_trade_pct / 100
+        assert resumed.trades[0].qty == math.floor(risk_budget / (101.75 - 99.0))
         assert len(journal.entry_days()) == 2
 
 

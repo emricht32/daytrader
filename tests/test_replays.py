@@ -60,5 +60,5 @@ def test_b2_same_minute_arrival_order_does_not_change_fills_pnl_or_halt():
     assert other_first == test_first
     (trade,), halted, _ = test_first
     assert trade.exit_reason == "stop_gap"
-    assert trade.pnl == pytest.approx(-576.91, abs=0.01)  # 50 x (90 slipped - 101.52 slipped)
-    assert halted  # $25,000 -> $24,423 is past the 2% ($500) daily loss limit
+    assert trade.pnl == pytest.approx(-519.22, abs=0.01)  # 45 x (90 slipped - 101.52 slipped); 45 = 125 risk / 2.75 (sized at the 101.75 limit)
+    assert halted  # $25,000 -> $24,481 is past the 2% ($500) daily loss limit

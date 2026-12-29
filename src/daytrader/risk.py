@@ -27,6 +27,7 @@ class RiskConfig:
     no_entry_first_minutes: int = 5
     no_entry_last_minutes: int = 15
     entry_ttl_minutes: int = 2  # an approved entry must fill on a bar starting this soon, or it's canceled
+    entry_limit_r: float = 0.1  # entry is a limit this many R beyond the signal price; size assumes it fills there
     flatten_at: time = time(15, 55)  # on early-close days: the same offset before the 13:00 close
     allow_short: bool = False
     enforce_pdt: bool = True
@@ -43,6 +44,7 @@ class RiskConfig:
         check("no_entry_first_minutes", self.no_entry_first_minutes, self.no_entry_first_minutes >= 0, ">= 0")
         check("no_entry_last_minutes", self.no_entry_last_minutes, self.no_entry_last_minutes >= 0, ">= 0")
         check("entry_ttl_minutes", self.entry_ttl_minutes, self.entry_ttl_minutes >= 1, ">= 1")
+        check("entry_limit_r", self.entry_limit_r, 0 <= self.entry_limit_r <= 1, "in [0, 1]")
         check("pdt_equity_threshold", self.pdt_equity_threshold, self.pdt_equity_threshold >= 0, ">= 0")
         check("pdt_max_day_trades", self.pdt_max_day_trades, self.pdt_max_day_trades >= 0, ">= 0")
 
@@ -52,6 +54,7 @@ class Decision:
     approved: bool
     qty: int = 0
     reason: str = "approved"
+    entry_limit: float | None = None  # worst price the entry may fill at
 
     @classmethod
     def reject(cls, reason: str) -> Decision:
@@ -132,10 +135,11 @@ class RiskManager:
             return Decision.reject("max trades per day")
         if self._pdt_blocked(account.equity):
             return Decision.reject("PDT limit")
-        qty = self._size(signal, account.equity)
+        limit = signal.entry + signal.side.sign * c.entry_limit_r * signal.risk_per_share
+        qty = self._size(limit, abs(limit - signal.stop), account.equity)
         if qty < 1:
             return Decision.reject("size rounds to 0 shares")
-        return Decision(approved=True, qty=qty)
+        return Decision(approved=True, qty=qty, entry_limit=limit)
 
     def record_entry(self, day: date) -> None:
         self._entry_days.append(day)
@@ -173,8 +177,9 @@ class RiskManager:
             and len(self._entry_days) >= c.pdt_max_day_trades
         )
 
-    def _size(self, signal: Signal, equity: float) -> int:
+    def _size(self, price: float, risk_per_share: float, equity: float) -> int:
+        """Shares such that a stop-out from ``price`` loses at most the per-trade risk."""
         c = self._config
-        by_risk = equity * c.risk_per_trade_pct / 100 / signal.risk_per_share
-        by_notional = equity * c.max_position_pct / 100 / signal.entry
+        by_risk = equity * c.risk_per_trade_pct / 100 / risk_per_share
+        by_notional = equity * c.max_position_pct / 100 / price
         return math.floor(min(by_risk, by_notional))

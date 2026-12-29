@@ -29,7 +29,8 @@ def test_size_is_capped_by_notional():
 
 def test_size_is_capped_by_risk():
     config = replace(NO_PDT, max_position_pct=100)
-    assert manager(config).evaluate(LONG, account(), at("10:00")).qty == 250
+    # 0.5% of 25,000 = 125 at risk; sized from the entry limit (0.1 R worse): 125 / 0.55 = 227.3
+    assert manager(config).evaluate(LONG, account(), at("10:00")).qty == 227
 
 
 def test_tiny_account_rounds_to_zero():

@@ -73,8 +73,9 @@ class Signal:
 
 @dataclass(frozen=True, slots=True)
 class BracketOrder:
-    """Market entry plus a protective stop and a take-profit limit (one-cancels-other).
-    The entry may only fill on a bar starting before ``expires_at`` (None: no expiry)."""
+    """Entry plus a protective stop and a take-profit limit (one-cancels-other). The entry
+    is a limit at ``limit`` (None: market). It may only fill on a bar starting before
+    ``expires_at`` (None: no expiry)."""
 
     symbol: str
     side: Side
@@ -84,6 +85,7 @@ class BracketOrder:
     reason: str = ""
     placed_at: datetime | None = None
     expires_at: datetime | None = None
+    limit: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

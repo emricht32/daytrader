@@ -43,7 +43,7 @@ def test_late_held_bar_inside_the_lateness_window_matches_the_sorted_replay():
     sorted_like_csv = sorted(arrival, key=lambda bar: (bar.ts, bar.symbol))
     assert replay(arrival) == replay(sorted_like_csv)
     (trade,), halted, _ = replay(arrival)
-    assert (trade.exit_reason, round(trade.pnl, 2), halted) == ("stop_gap", -576.91, True)
+    assert (trade.exit_reason, round(trade.pnl, 2), halted) == ("stop_gap", -519.22, True)
 
 
 def test_held_bar_after_the_deadline_makes_the_run_incomplete_not_clean():
@@ -170,7 +170,7 @@ def test_unresolved_position_and_its_paid_fees_survive_a_restart(tmp_path):
         resumed = build_engine(settings, journal, resume=True)
         resumed.run([make_bar("09:47", 101.5, 101.6, 101.4, 101.5)])
         (trade,) = resumed.trades
-        assert (trade.qty, trade.exit_reason, trade.commission) == (50, "end_of_data", pytest.approx(5.0))
+        assert (trade.qty, trade.exit_reason, trade.commission) == (45, "end_of_data", pytest.approx(4.5))
         assert journal.realized_pnl() == pytest.approx(trade.pnl)  # both fees counted, once
 
 

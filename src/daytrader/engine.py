@@ -199,6 +199,7 @@ class Engine:
             BracketOrder(
                 signal.symbol, signal.side, decision.qty, signal.stop, signal.target, signal.reason,
                 placed_at=self._decided_at, expires_at=self._risk.entry_expiry(self._decided_at),
+                limit=decision.entry_limit,
             )
         )
         self._risk.record_entry(trading_day(self._decided_at))
@@ -252,4 +253,4 @@ def _outcome(signal: Signal, decision: Decision) -> str:
     if not decision.approved:
         return f"rejected ({decision.reason})"
     action = "BUY" if signal.side is Side.LONG else "SELL SHORT"
-    return f"{action} x{decision.qty}"
+    return f"{action} x{decision.qty} limit {decision.entry_limit:.2f}"

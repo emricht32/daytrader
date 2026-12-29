@@ -41,7 +41,7 @@ FLAT_BEFORE_GAP = breakout() + [AFTER_ENTRY, *other("09:47", "09:50"), TEST_0950
 def test_late_bar_for_a_minute_when_the_symbol_was_held_is_incomplete_even_if_flat_now():
     arrival = FLAT_BEFORE_GAP + [TEST_0947_GAP]  # TEST already exited at 110 when the gap shows up
     (sorted_trade,), sorted_halted, _ = replay(sorted(arrival, key=lambda b: (b.ts, b.symbol)))
-    assert (sorted_trade.exit_reason, round(sorted_trade.pnl, 2), sorted_halted) == ("stop_gap", -576.91, True)
+    assert (sorted_trade.exit_reason, round(sorted_trade.pnl, 2), sorted_halted) == ("stop_gap", -519.22, True)
     result = run_backtest(Settings(), arrival)
     assert result.report.late_held_bars == 1
     assert verdict(result.report).startswith("INCOMPLETE")
@@ -63,7 +63,7 @@ def test_queued_same_minute_bars_give_the_same_risk_result(order):
     with Journal() as journal:
         engine = engine_with(journal)
         asyncio.run(run_live(engine, ListFeed(breakout() + [AFTER_ENTRY, *pair]), clock=lambda: at("15:57"), tick_seconds=0.01))
-        assert [(t.exit_reason, round(t.pnl, 2)) for t in engine.trades] == [("stop_gap", -576.91)]
+        assert [(t.exit_reason, round(t.pnl, 2)) for t in engine.trades] == [("stop_gap", -519.22)]
         assert engine._risk.halted and engine.late_held_bars == 0
 
 
