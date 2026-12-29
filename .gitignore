@@ -1,0 +1,12 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.env.*
+# journals and market data stay local
+data/
+*.db
+# resolved per machine: the work laptop uses an internal index, personal uses PyPI
+uv.lock

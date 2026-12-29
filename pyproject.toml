@@ -1,0 +1,22 @@
+[project]
+name = "daytrader"
+version = "0.1.0"
+description = "Rules-based day trading bot with a built-in paper broker. No LLM in the trade loop."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "tzdata; sys_platform == 'win32'",
+]
+
+[project.scripts]
+daytrader = "daytrader.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["uv_build>=0.8.4,<0.9"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

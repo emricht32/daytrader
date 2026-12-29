@@ -1,0 +1,112 @@
+"""Core value types shared by every layer. No I/O lives here."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+
+
+class Side(Enum):
+    LONG = 1
+    SHORT = -1
+
+    @property
+    def sign(self) -> int:
+        return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class Bar:
+    """One OHLCV bar. ``ts`` is the bar's *start* time, tz-aware."""
+
+    symbol: str
+    ts: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Signal:
+    """A strategy's trade idea. Risk decides whether (and how big) it happens."""
+
+    symbol: str
+    side: Side
+    entry: float
+    stop: float
+    target: float
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        sign = self.side.sign
+        if (self.entry - self.stop) * sign <= 0:
+            raise ValueError(f"stop {self.stop} is on the wrong side of entry {self.entry} for {self.side.name}")
+        if (self.target - self.entry) * sign <= 0:
+            raise ValueError(f"target {self.target} is on the wrong side of entry {self.entry} for {self.side.name}")
+
+    @property
+    def risk_per_share(self) -> float:
+        return abs(self.entry - self.stop)
+
+
+@dataclass(frozen=True, slots=True)
+class BracketOrder:
+    """Market entry plus a protective stop and a take-profit limit (one-cancels-other)."""
+
+    symbol: str
+    side: Side
+    qty: int
+    stop: float
+    target: float
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    symbol: str
+    side: Side
+    qty: int
+    entry_price: float
+    stop: float
+    target: float
+    opened_at: datetime
+    entry_commission: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Trade:
+    """A closed round trip."""
+
+    symbol: str
+    side: Side
+    qty: int
+    entry_price: float
+    exit_price: float
+    stop: float  # initial stop, used for the R multiple
+    opened_at: datetime
+    closed_at: datetime
+    exit_reason: str
+    commission: float = 0.0
+
+    @property
+    def pnl(self) -> float:
+        gross = (self.exit_price - self.entry_price) * self.qty * self.side.sign
+        return gross - self.commission
+
+    @property
+    def r_multiple(self) -> float:
+        risk = abs(self.entry_price - self.stop) * self.qty
+        return self.pnl / risk if risk else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class AccountSnapshot:
+    equity: float
+    open_symbols: frozenset[str]  # open positions AND pending entries
+
+    @property
+    def open_count(self) -> int:
+        return len(self.open_symbols)

@@ -1,0 +1,107 @@
+import pytest
+
+from daytrader.brokers import BarDriven, PaperBroker, PaperConfig
+from daytrader.models import BracketOrder, Side
+
+from helpers import make_bar
+
+NO_SLIP = PaperConfig(starting_cash=10_000, slippage_bps=0)
+
+
+def long_order(qty: int = 10) -> BracketOrder:
+    return BracketOrder("TEST", Side.LONG, qty, stop=99.0, target=102.0)
+
+
+def short_order(qty: int = 10) -> BracketOrder:
+    return BracketOrder("TEST", Side.SHORT, qty, stop=101.0, target=98.0)
+
+
+def test_is_bar_driven():
+    assert isinstance(PaperBroker(), BarDriven)
+
+
+def test_entry_fills_at_next_open_with_slippage():
+    broker = PaperBroker(PaperConfig(slippage_bps=10))
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.2))
+    assert broker.account().open_symbols == {"TEST"}
+    broker.flatten_all("test")
+    (trade,) = broker.drain_closed_trades()
+    assert trade.entry_price == pytest.approx(100.1)
+
+
+def test_target_hit_fills_at_limit_without_slippage():
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.2))
+    broker.process_bar(make_bar("10:01", 100.2, 102.5, 100.1, 102.3))
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.exit_price, trade.exit_reason) == (102.0, "target")
+    assert trade.pnl == pytest.approx(20.0)
+    assert trade.r_multiple == pytest.approx(2.0)
+    assert broker.account().equity == pytest.approx(10_020)
+
+
+def test_stop_wins_when_bar_touches_both():
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.2))
+    broker.process_bar(make_bar("10:01", 100.2, 102.5, 98.5, 101))
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.exit_price, trade.exit_reason) == (99.0, "stop")
+
+
+def test_gap_through_stop_fills_at_open():
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.2))
+    broker.process_bar(make_bar("10:01", 97, 97.5, 96, 97))
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.exit_price, trade.exit_reason) == (97.0, "stop_gap")
+
+
+def test_short_stop_and_pnl_are_mirrored():
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(short_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.2))
+    broker.process_bar(make_bar("10:01", 100.2, 101.5, 100, 101))
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.exit_price, trade.exit_reason) == (101.0, "stop")
+    assert trade.pnl == pytest.approx(-10.0)
+
+
+def test_unrealized_pnl_marks_to_last_close():
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.8, 99.5, 100.5))
+    assert broker.account().equity == pytest.approx(10_005)
+
+
+def test_flatten_closes_positions_and_cancels_pending():
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.4))
+    broker.submit_bracket(BracketOrder("OTHER", Side.LONG, 5, stop=9, target=12))
+    broker.flatten_all("eod")
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.exit_price, trade.exit_reason) == (100.4, "eod")
+    assert broker.account().open_symbols == frozenset()
+
+
+def test_commissions_reconcile_with_equity():
+    broker = PaperBroker(PaperConfig(starting_cash=10_000, slippage_bps=5, commission_per_share=0.01))
+    broker.submit_bracket(long_order(qty=100))
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.2))
+    broker.process_bar(make_bar("10:01", 100.2, 102.5, 100.1, 102.3))
+    (trade,) = broker.drain_closed_trades()
+    assert trade.commission == pytest.approx(2.0)
+    assert broker.account().equity == pytest.approx(10_000 + trade.pnl)
+
+
+def test_rejects_duplicate_symbol_and_zero_qty():
+    broker = PaperBroker()
+    broker.submit_bracket(long_order())
+    with pytest.raises(ValueError):
+        broker.submit_bracket(long_order())
+    with pytest.raises(ValueError):
+        broker.submit_bracket(BracketOrder("NEW", Side.LONG, 0, stop=9, target=12))

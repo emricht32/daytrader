@@ -1,0 +1,27 @@
+# Every value here is the built-in default. Edit to taste; unknown keys are rejected.
+
+[paper]
+starting_cash = 25000
+slippage_bps = 2.0            # paid on every market fill, per side
+commission_per_share = 0.0
+
+[risk]
+risk_per_trade_pct = 0.5      # lose at most 0.5% of equity per stopped-out trade
+max_position_pct = 25.0       # notional cap per position
+max_daily_loss_pct = 2.0      # kill switch: flatten and stop trading for the day
+max_open_positions = 2
+max_trades_per_day = 4
+no_entry_first_minutes = 5
+no_entry_last_minutes = 15
+flatten_at = "15:55"          # US/Eastern
+allow_short = false
+enforce_pdt = true
+pdt_equity_threshold = 25000
+pdt_max_day_trades = 3
+excluded_symbols = ["WMT"]    # symbols the bot must never trade
+
+[strategy.orb]
+range_minutes = 15
+reward_risk = 2.0
+min_range_pct = 0.2
+max_range_pct = 3.0

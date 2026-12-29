@@ -1,0 +1,77 @@
+# daytrader
+
+Rules-based intraday trading bot with a **built-in paper broker**.
+No LLM in the trade loop: zero tokens per trade, deterministic, backtestable.
+
+> Nothing here is financial advice and nothing guarantees profit. Most day traders
+> lose money. This code is built to *find out cheaply* whether a strategy has an
+> edge (backtest → paper → tiny live) and to cap the damage when it doesn't.
+
+## Quick start
+
+```sh
+uv sync                                  # Python 3.12+, no runtime deps
+uv run pytest -q                         # all tests should pass
+uv run daytrader demo                    # synthetic random-walk data
+uv run daytrader backtest data/bars.csv  # your historical 1-minute bars
+uv run daytrader --config config.toml --journal data/backtest.db demo
+```
+
+The demo runs on a random walk, so it **should lose a little** after slippage.
+If a strategy ever looks profitable on random data, the backtester is lying.
+
+CSV format (bar start times, naive = US/Eastern):
+
+```
+timestamp,symbol,open,high,low,close,volume
+2026-01-05T09:30:00,AAPL,190.10,190.40,189.95,190.30,120000
+```
+
+## Architecture
+
+```
+Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
+            │
+            ├──► RiskManager (size, kill switch, PDT, entry window)
+            │
+            ├──► Broker protocol ─► PaperBroker  (backtest + paper trading)
+            │                    └► WebullBroker (TODO, live)
+            └──► Journal (SQLite: decisions, trades, events)
+```
+
+* **One engine for all modes.** Backtest, paper and live differ only in the bar source
+  and the `Broker` implementation.
+* **Brackets live at the broker.** Stop and target are submitted with the entry, so a
+  crashed bot still has protected positions.
+* **Pessimistic paper fills.** Entries fill at the next bar's open, market fills pay
+  slippage, and a bar that touches both stop and target counts as a stop.
+
+## Risk defaults (`config.toml`)
+
+| Rule | Default |
+|---|---|
+| Risk per trade | 0.5% of equity |
+| Max notional per position | 25% of equity |
+| Daily loss kill switch | −2% → flatten and stop for the day |
+| Max open positions / trades per day | 2 / 4 |
+| Entry window | 09:35 – 15:44 ET |
+| Flatten everything | 15:55 ET |
+| Shorting | off |
+| PDT guard | max 3 day trades / 5 business days when equity < $25k |
+| Excluded symbols | `WMT` (symbols the bot must never trade) |
+
+Unknown config keys are errors, so a typo can't silently loosen a risk limit.
+
+## Known simplifications
+
+* Market holidays are not modeled (PDT window counts weekdays).
+* Cash-account settlement (T+1) is not modeled; use a margin account or keep size small.
+* Intrabar order of high/low is unknown; the stop-first assumption is deliberate.
+
+## Roadmap
+
+1. (done) Core engine, paper broker, risk manager, ORB strategy, backtests
+2. Live market data feed → paper trade in real time (Webull OpenAPI or Alpaca IEX)
+3. MCP server: `status`, `pnl`, `pause`, `flatten_all` (small JSON responses = few tokens)
+4. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
+5. Optional: once-a-day LLM journal review (a few thousand tokens per day)
