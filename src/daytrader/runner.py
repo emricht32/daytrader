@@ -51,7 +51,10 @@ def run_backtest(settings: Settings, bars: Iterable[Bar], journal_path: str | Pa
         engine = build_engine(settings, journal)
         engine.run(bars)
     return BacktestResult(
-        summarize(engine.trades, settings.paper.starting_cash),
+        summarize(
+            engine.trades, settings.paper.starting_cash,
+            unresolved=len(engine.unresolved), late_held_bars=engine.late_held_bars,
+        ),
         engine.rejections,
         engine.ignored_bars,
         tuple(engine.unresolved),

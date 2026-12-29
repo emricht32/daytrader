@@ -113,11 +113,17 @@ def winner(i):
     return Trade("TEST", Side.LONG, 10, 100, 102, 99, t0, t0 + timedelta(minutes=5), "target")
 
 
-@xfail
 def test_unresolved_exposure_makes_the_verdict_incomplete_never_go():
     report = summarize([winner(i) for i in range(100)], 25_000, unresolved=1)
     assert verdict(report).startswith("INCOMPLETE")
     assert "Closed P&L" in format_report(report)
+
+
+def test_backtest_wiring_carries_unresolved_and_late_bars_into_the_verdict():
+    late_other = [make_bar(m, 100, 100, 100, 100, symbol="OTHER") for m in minutes("15:55", "15:59")]
+    result = run_backtest(Settings(), breakout() + [AFTER_ENTRY, *late_other, TEST_1555])
+    assert (result.report.unresolved, result.report.late_held_bars) == (1, 1)
+    assert verdict(result.report).startswith("INCOMPLETE")
 
 
 # -- High: R3, malformed live records -----------------------------------------------------

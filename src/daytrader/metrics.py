@@ -15,18 +15,23 @@ MIN_PROFIT_FACTOR = 1.3
 
 @dataclass(frozen=True, slots=True)
 class Report:
+    """Stats over CLOSED trades, plus what the stats can't see. Any unresolved position or
+    late held-symbol bar makes the run INCOMPLETE: its true P&L is unknown."""
+
     trades: int
     win_rate: float
-    net_pnl: float
+    net_pnl: float  # closed trades only
     return_pct: float
     profit_factor: float
     avg_r: float
     expectancy: float  # average $ per trade
     closed_drawdown: float  # peak-to-trough of CLOSED-trade equity; open losses that recover are invisible
     closed_drawdown_pct: float
+    unresolved: int = 0  # positions still open at the end: exposure the P&L excludes
+    late_held_bars: int = 0  # ignored bars that could have changed a held position's outcome
 
 
-def summarize(trades: Sequence[Trade], starting_equity: float) -> Report:
+def summarize(trades: Sequence[Trade], starting_equity: float, *, unresolved: int = 0, late_held_bars: int = 0) -> Report:
     pnls = [t.pnl for t in sorted(trades, key=lambda t: t.closed_at)]
     count = len(pnls)
     gross_profit = sum(p for p in pnls if p > 0)
@@ -42,10 +47,17 @@ def summarize(trades: Sequence[Trade], starting_equity: float) -> Report:
         expectancy=sum(pnls) / count if count else 0.0,
         closed_drawdown=drawdown,
         closed_drawdown_pct=drawdown_pct,
+        unresolved=unresolved,
+        late_held_bars=late_held_bars,
     )
 
 
 def verdict(report: Report) -> str:
+    if report.unresolved or report.late_held_bars:
+        return (
+            f"INCOMPLETE: {report.unresolved} unresolved position(s), {report.late_held_bars} late "
+            "held-symbol bar(s). True P&L unknown; fix the data before judging."
+        )
     if report.trades < MIN_TRADES:
         return f"NOT ENOUGH DATA: {report.trades} trades, need {MIN_TRADES}+ before trusting anything."
     if report.expectancy <= 0 or report.profit_factor < MIN_PROFIT_FACTOR:
@@ -57,7 +69,7 @@ def format_report(report: Report, rejections: Counter[str] | None = None) -> str
     lines = [
         f"Trades          {report.trades}",
         f"Win rate        {report.win_rate:.1%}",
-        f"Net P&L         ${report.net_pnl:,.2f} ({report.return_pct:+.2f}%)",
+        f"Closed P&L      ${report.net_pnl:,.2f} ({report.return_pct:+.2f}%)",
         f"Profit factor   {report.profit_factor:.2f}",
         f"Avg R           {report.avg_r:+.2f}",
         f"Expectancy      ${report.expectancy:,.2f} / trade",
