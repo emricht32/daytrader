@@ -71,9 +71,11 @@ class RiskManager:
         self._entry_days.extend(days)
 
     def start_day(self, day: date, equity: float) -> None:
+        """A nonfinite or nonpositive baseline would make every loss check fail open
+        (NaN compares False), so the day starts halted instead."""
         self._day = day
         self._day_start_equity = equity
-        self._halted = False
+        self._halted = not (math.isfinite(equity) and equity > 0)
         window_start = business_days_back(day, 4)  # 5 business days including today
         self._entry_days = [d for d in self._entry_days if d >= window_start]
 

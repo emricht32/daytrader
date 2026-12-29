@@ -58,10 +58,17 @@ class Credentials:
         return {"APCA-API-KEY-ID": self.key_id, "APCA-API-SECRET-KEY": self.secret_key}
 
 
-def parse_bar(symbol: str, raw: Mapping) -> Bar:
-    """Alpaca bar JSON (same shape for REST and stream). ``t`` is the bar start in UTC."""
-    ts = datetime.fromisoformat(raw["t"]).astimezone(ET)
-    return Bar(symbol, ts, float(raw["o"]), float(raw["h"]), float(raw["l"]), float(raw["c"]), float(raw.get("v", 0)))
+def parse_bar(symbol: object, raw: Mapping) -> Bar:
+    """Alpaca bar JSON (same shape for REST and stream). ``t`` is the bar start in UTC.
+    Any malformed record (missing or null field, bad number, bad bar) raises ValueError."""
+    if not isinstance(symbol, str) or not symbol:
+        raise ValueError(f"malformed bar: symbol {symbol!r}")
+    try:
+        ts = datetime.fromisoformat(raw["t"]).astimezone(ET)
+        prices = (float(raw["o"]), float(raw["h"]), float(raw["l"]), float(raw["c"]))
+        return Bar(symbol, ts, *prices, float(raw.get("v", 0)))
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"malformed bar {symbol}: missing or null field {exc}") from None
 
 
 def _raise_if_error(item: Mapping) -> None:
@@ -139,7 +146,7 @@ def parse_stream_message(message: str | bytes) -> list[Bar]:
         if item.get("T") != "b":
             continue
         try:
-            bars.append(parse_bar(item["S"], item))
+            bars.append(parse_bar(item.get("S"), item))
         except ValueError as exc:
             log.warning("skipping invalid bar: %s", exc)
     return bars

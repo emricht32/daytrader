@@ -71,7 +71,6 @@ def test_wall_clock_closes_a_minute_during_feed_silence():
 # -- High: B1, off-minute timestamps ------------------------------------------------------
 
 
-@xfail
 def test_bar_off_the_minute_grid_is_rejected_at_ingestion():
     shifted = breakout()[15]
     with pytest.raises(ValueError, match="minute"):
@@ -131,7 +130,6 @@ def test_unresolved_exposure_makes_the_verdict_incomplete_never_go():
 GOOD = {"T": "b", "S": "AAPL", "t": "2026-01-05T15:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}
 
 
-@xfail
 def test_malformed_stream_records_are_skipped_and_good_bars_still_delivered():
     missing_close = {k: v for k, v in GOOD.items() if k != "c"} | {"S": "MSFT"}
     null_close = GOOD | {"S": "NVDA", "c": None}
@@ -200,7 +198,6 @@ def test_canceled_entry_does_not_consume_quota_after_restart(tmp_path):  # B7
 # -- Smaller corrections ------------------------------------------------------------------
 
 
-@xfail
 def test_offset_bearing_time_setting_is_rejected(tmp_path):
     path = tmp_path / "c.toml"
     path.write_text('[risk]\nflatten_at = "15:55-05:00"\n')
@@ -208,7 +205,6 @@ def test_offset_bearing_time_setting_is_rejected(tmp_path):
         load_settings(path)
 
 
-@xfail
 def test_nonfinite_day_baseline_fails_closed():
     risk = RiskManager(RiskConfig())
     risk.start_day(MONDAY, math.nan)

@@ -61,11 +61,10 @@ def _build[T](cls: type[T], table: dict) -> T:
 def _coerce(key: str, hint: object, value: object) -> object:
     """Strict TOML -> Python. No truthiness, no str->number, no bool-as-int."""
     if hint is time:
-        if isinstance(value, time):
-            return value
-        if isinstance(value, str):
-            return time.fromisoformat(value)
-        raise ValueError(f"{key}: expected \"HH:MM\", got {value!r}")
+        parsed = value if isinstance(value, time) else time.fromisoformat(value) if isinstance(value, str) else None
+        if parsed is None or parsed.tzinfo is not None:
+            raise ValueError(f"{key}: expected a plain ET wall time like \"15:55\", got {value!r}")
+        return parsed
     if typing.get_origin(hint) is frozenset:
         if isinstance(value, list) and all(isinstance(v, str) for v in value):
             return frozenset(v.upper() for v in value)

@@ -25,8 +25,9 @@ class Side(Enum):
 
 @dataclass(frozen=True, slots=True)
 class Bar:
-    """One OHLCV bar. ``ts`` is the bar's *start* time, tz-aware. Invalid prices are
-    rejected here, at ingestion, so a NaN can never reach equity or the loss check."""
+    """One 1-minute OHLCV bar. ``ts`` is the bar's *start* time: tz-aware and on the minute
+    grid. Invalid bars are rejected here, at ingestion, so a NaN can never reach equity or
+    the loss check, and a 09:45:01 "bar" can't fill an order before 09:45's close is known."""
 
     symbol: str
     ts: datetime
@@ -37,6 +38,8 @@ class Bar:
     volume: float = 0.0
 
     def __post_init__(self) -> None:
+        if self.ts.tzinfo is None or self.ts.second or self.ts.microsecond:
+            raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: not a tz-aware whole minute")
         prices = (self.open, self.high, self.low, self.close)
         consistent = self.low <= min(self.open, self.close) and self.high >= max(self.open, self.close)
         if not (all(math.isfinite(p) and p > 0 for p in prices) and consistent):
