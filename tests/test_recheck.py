@@ -1,0 +1,235 @@
+"""Every finding in HANDOFF_RECHECK.md as a regression test of the DESIRED behavior.
+
+Committed as strict xfail against the unfixed code; each marker is removed by the commit
+that fixes it. Times ET, default settings unless stated.
+"""
+
+import json
+import math
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from daytrader.brokers import PaperBroker, PaperConfig
+from daytrader.config import Settings, load_settings
+from daytrader.engine import Engine
+from daytrader.feeds.alpaca import AlpacaError, parse_stream_message
+from daytrader.journal import Journal
+from daytrader.metrics import format_report, summarize, verdict
+from daytrader.models import Side, Trade
+from daytrader.risk import RiskConfig, RiskManager
+from daytrader.runner import build_engine, run_backtest
+from daytrader.strategies import OpeningRangeBreakout
+
+from helpers import MONDAY, at, make_bar, minutes
+from test_engine import stopped_out_day
+from test_replays import AFTER_ENTRY, OTHER_1555, TEST_1555, breakout, replay
+
+xfail = pytest.mark.xfail(strict=True, reason="HANDOFF_RECHECK.md finding, not fixed yet")
+
+
+def engine_with(journal, **paper):
+    return Engine(OpeningRangeBreakout(), RiskManager(RiskConfig()), PaperBroker(PaperConfig(**paper)), journal)
+
+
+# -- High: B2, a late bar for a HELD symbol -----------------------------------------------
+
+OTHER_1556 = make_bar("15:56", 100, 100, 100, 100, symbol="OTHER")
+TEST_1556 = make_bar("15:56", 101.5, 101.5, 101.5, 101.5)  # recovery
+
+
+@xfail
+def test_late_held_bar_inside_the_lateness_window_matches_the_sorted_replay():
+    arrival = breakout() + [AFTER_ENTRY, OTHER_1555, OTHER_1556, TEST_1555, TEST_1556]
+    sorted_like_csv = sorted(arrival, key=lambda bar: (bar.ts, bar.symbol))
+    assert replay(arrival) == replay(sorted_like_csv)
+    (trade,), halted, _ = replay(arrival)
+    assert (trade.exit_reason, round(trade.pnl, 2), halted) == ("stop_gap", -576.91, True)
+
+
+@xfail
+def test_held_bar_after_the_deadline_makes_the_run_incomplete_not_clean():
+    other = [make_bar(m, 100, 100, 100, 100, symbol="OTHER") for m in minutes("15:55", "15:59")]
+    with Journal() as journal:
+        engine = engine_with(journal)
+        engine.run(breakout() + [AFTER_ENTRY, *other, TEST_1555])  # TEST 15:55 arrives after 15:58
+        assert engine.late_held_bars == 1
+        assert any(kind == "late_held_bar" for _, kind, _ in journal.events())
+
+
+@xfail
+def test_wall_clock_closes_a_minute_during_feed_silence():
+    with Journal() as journal:
+        engine = engine_with(journal)
+        for bar in breakout():  # ends with the 09:45 breakout; no later bar ever arrives
+            engine.on_bar(bar)
+        engine.close_due(at("09:46") + timedelta(seconds=30))
+        assert len(journal._db.execute("SELECT * FROM decisions").fetchall()) == 1
+
+
+# -- High: B1, off-minute timestamps ------------------------------------------------------
+
+
+@xfail
+def test_bar_off_the_minute_grid_is_rejected_at_ingestion():
+    shifted = breakout()[15]
+    with pytest.raises(ValueError, match="minute"):
+        replace(shifted, ts=shifted.ts + timedelta(seconds=1))
+    with pytest.raises(ValueError, match="minute"):
+        replace(shifted, ts=shifted.ts + timedelta(microseconds=1))
+
+
+# -- High: B6, expired entries ------------------------------------------------------------
+
+
+def day_with_breakout_at(hhmm):
+    bars = [make_bar(m, 100, 101, 99, 100) for m in minutes("09:30", "09:45")]
+    bars += [make_bar(m, 100, 100.5, 99.5, 100) for m in minutes("09:45", hhmm)]
+    bars.append(make_bar(hhmm, 100.5, 101.6, 100.4, 101.5))
+    after = (at(hhmm) + timedelta(minutes=1)).strftime("%H:%M")
+    return bars + [make_bar(m, 101.5, 101.6, 101.4, 101.5) for m in minutes(after, "16:00")]
+
+
+@xfail
+def test_signal_decided_at_1545_is_outside_the_entry_window():
+    trades, _, _ = replay(day_with_breakout_at("15:44"))
+    assert trades == []
+
+
+def test_signal_decided_at_1544_still_enters_at_the_1544_open():  # boundary guard (passes today)
+    (trade,), _, _ = replay(day_with_breakout_at("15:43"))
+    assert trade.opened_at == at("15:44")
+
+
+@xfail
+def test_morning_entry_whose_next_bar_is_at_flatten_time_expires_unfilled():
+    with Journal() as journal:
+        engine = engine_with(journal)
+        engine.run(breakout() + [TEST_1555])
+        assert engine.trades == [] and engine.unresolved == []
+        assert any(kind == "entry_canceled" for _, kind, _ in journal.events())
+
+
+# -- High: reporting ----------------------------------------------------------------------
+
+
+def winner(i):
+    t0 = at("10:00") + timedelta(days=i)
+    return Trade("TEST", Side.LONG, 10, 100, 102, 99, t0, t0 + timedelta(minutes=5), "target")
+
+
+@xfail
+def test_unresolved_exposure_makes_the_verdict_incomplete_never_go():
+    report = summarize([winner(i) for i in range(100)], 25_000, unresolved=1)
+    assert verdict(report).startswith("INCOMPLETE")
+    assert "Closed P&L" in format_report(report)
+
+
+# -- High: R3, malformed live records -----------------------------------------------------
+
+GOOD = {"T": "b", "S": "AAPL", "t": "2026-01-05T15:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}
+
+
+@xfail
+def test_malformed_stream_records_are_skipped_and_good_bars_still_delivered():
+    missing_close = {k: v for k, v in GOOD.items() if k != "c"} | {"S": "MSFT"}
+    null_close = GOOD | {"S": "NVDA", "c": None}
+    no_symbol = {k: v for k, v in GOOD.items() if k != "S"}
+    frame = json.dumps([missing_close, null_close, no_symbol, GOOD])
+    assert [bar.symbol for bar in parse_stream_message(frame)] == ["AAPL"]
+
+
+def test_real_alpaca_errors_still_raise():  # guard (passes today)
+    with pytest.raises(AlpacaError, match="402"):
+        parse_stream_message(json.dumps([{"T": "error", "code": 402, "msg": "auth failed"}, GOOD]))
+
+
+# -- High: B4, restart must not erase risk state, positions or fees --------------------------
+
+
+@xfail
+def test_restart_after_a_halt_stays_halted(tmp_path):
+    path = tmp_path / "paper.db"
+    with Journal(path) as journal:
+        first = build_engine(Settings(), journal, resume=True)
+        first.run(breakout() + [AFTER_ENTRY, TEST_1555])
+        assert first._risk.halted
+    with Journal(path) as journal:
+        again = build_engine(Settings(), journal, resume=True)
+        again.run(stopped_out_day())  # same day: ORB fires again at 09:45
+        assert again.trades == [] and again.rejections["halted: daily loss limit"] == 1
+
+
+@xfail
+def test_unresolved_position_and_its_paid_fees_survive_a_restart(tmp_path):
+    path = tmp_path / "paper.db"
+    settings = Settings(paper=PaperConfig(commission_per_share=0.05))
+    with Journal(path) as journal:
+        build_engine(settings, journal, resume=True).run(breakout() + [AFTER_ENTRY])  # 50 sh, $2.50 paid
+    with Journal(path) as journal:
+        resumed = build_engine(settings, journal, resume=True)
+        resumed.run([make_bar("09:47", 101.5, 101.6, 101.4, 101.5)])
+        (trade,) = resumed.trades
+        assert (trade.qty, trade.exit_reason, trade.commission) == (50, "end_of_data", pytest.approx(5.0))
+        assert journal.realized_pnl() == pytest.approx(trade.pnl)  # both fees counted, once
+
+
+@xfail
+def test_position_survives_a_crash_without_finish(tmp_path):
+    path = tmp_path / "paper.db"
+    with Journal(path) as journal:
+        crashed = build_engine(Settings(), journal, resume=True)
+        for bar in breakout() + [AFTER_ENTRY, make_bar("09:47", 101.5, 101.6, 101.4, 101.5)]:
+            crashed.on_bar(bar)  # no finish(): the process dies here
+    with Journal(path) as journal:
+        resumed = build_engine(Settings(), journal, resume=True)
+        resumed.run([make_bar("09:48", 101.5, 101.6, 101.4, 101.5)])
+        assert resumed.unresolved == ["TEST"]
+
+
+@xfail
+def test_canceled_entry_does_not_consume_quota_after_restart(tmp_path):  # B7
+    path = tmp_path / "paper.db"
+    with Journal(path) as journal:
+        build_engine(Settings(), journal, resume=True).run(breakout())  # approved, never filled
+    with Journal(path) as journal:
+        assert journal.entry_days() == []
+
+
+# -- Smaller corrections ------------------------------------------------------------------
+
+
+@xfail
+def test_offset_bearing_time_setting_is_rejected(tmp_path):
+    path = tmp_path / "c.toml"
+    path.write_text('[risk]\nflatten_at = "15:55-05:00"\n')
+    with pytest.raises(ValueError, match="flatten_at"):
+        load_settings(path)
+
+
+@xfail
+def test_nonfinite_day_baseline_fails_closed():
+    risk = RiskManager(RiskConfig())
+    risk.start_day(MONDAY, math.nan)
+    assert risk.halted
+    risk.update_equity(25_000)
+    assert risk.halted
+
+
+@xfail
+def test_backtest_refuses_a_paper_journal(tmp_path):
+    path = tmp_path / "paper.db"
+    with Journal(path, mode="paper"):
+        pass
+    with pytest.raises(ValueError, match="paper"):
+        run_backtest(Settings(), [], path)
+
+
+@xfail
+def test_unresolved_event_keeps_the_original_exit_reason():
+    with Journal() as journal:
+        engine = engine_with(journal)
+        engine.run(breakout() + [AFTER_ENTRY, make_bar("15:55", 101.5, 101.6, 101.4, 101.5)])
+        (detail,) = [d for _, kind, d in journal.events() if kind == "unresolved"]
+        assert "eod" in detail
