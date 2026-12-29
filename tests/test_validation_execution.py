@@ -34,7 +34,6 @@ def test_early_close_after_a_feed_gap_uses_the_remaining_regular_bar():
     assert exits == [("eod", at("12:59", day), 103)]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="target gap uses an opening print before entry")
 def test_resting_entry_cannot_sell_at_the_earlier_bar_open():
     broker = PaperBroker(PaperConfig(slippage_bps=0))
     broker.submit_bracket(BracketOrder("TEST", Side.LONG, 10, stop=99, target=104, limit=100))
@@ -42,6 +41,24 @@ def test_resting_entry_cannot_sell_at_the_earlier_bar_open():
     broker.process_bar(make_bar("10:00", 106, 106, 99.90, 100))
     # A later rally is possible, but a resting target would fill at 104, not the old open.
     assert all(t.exit_price <= 104 for t in broker.drain_closed_trades())
+
+
+def test_resting_short_entry_cannot_cover_at_the_earlier_bar_open():  # E1 mirror
+    broker = PaperBroker(PaperConfig(slippage_bps=0))
+    broker.submit_bracket(BracketOrder("TEST", Side.SHORT, 10, stop=101, target=96, limit=100))
+    # The open is also the low (below the target). Only later does price rise to the sell limit.
+    broker.process_bar(make_bar("10:00", 94, 100.10, 94, 100))
+    assert broker.drain_closed_trades() == []
+    assert [p.entry_price for p in broker.positions()] == [100]
+
+
+def test_resting_entry_is_still_stopped_on_its_fill_bar():
+    """The stop lies beyond the fill, so reaching it must have come after the fill."""
+    broker = PaperBroker(PaperConfig(slippage_bps=0))
+    broker.submit_bracket(BracketOrder("TEST", Side.LONG, 10, stop=99, target=104, limit=100))
+    broker.process_bar(make_bar("10:00", 106, 106, 98.50, 99))
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.entry_price, trade.exit_price, trade.exit_reason) == (100, 99, "stop")
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="risk sizing omits round-trip commissions")

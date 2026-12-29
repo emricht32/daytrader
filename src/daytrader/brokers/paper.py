@@ -36,6 +36,9 @@ class PaperBroker:
     - Market fills (entry, stop, flatten) pay slippage. Take-profit limits don't.
     - Resting limits (take-profit, an entry limit below the open) fill only when price
       trades THROUGH them by a tick: a print exactly at your price may not include you.
+    - An entry filled INSIDE a bar (a resting limit, not at the open) can't use that bar's
+      open or favorable extreme to exit: they may have printed before the fill. Only its
+      stop can trigger there; the stop lies beyond the fill, so it was reached after it.
     - If one bar touches both stop and target, the stop wins.
     - Gaps through a level fill at the open, not at the level.
 
@@ -98,12 +101,15 @@ class PaperBroker:
     # -- BarDriven ---------------------------------------------------------
 
     def process_bar(self, bar: Bar) -> None:
+        opened_inside_bar = False
         order = self._pending.pop(bar.symbol, None)
         if order is not None:
             if _expired(order, bar.ts):
                 self._canceled.append((order, "expired"))
-            elif (price := self._entry_price(order, bar)) is not None:
+            elif (fill := self._entry_fill(order, bar)) is not None:
+                price, at_open = fill
                 self._open(order, bar, price)
+                opened_inside_bar = not at_open
             else:
                 self._pending[bar.symbol] = order  # limit not reached: keep waiting
         position = self._positions.get(bar.symbol)
@@ -111,6 +117,8 @@ class PaperBroker:
             return
         if position.exit_requested:
             hit = (bar.open, position.exit_requested, True)
+        elif opened_inside_bar:
+            hit = _stop_hit(position, bar)
         else:
             hit = _exit_hit(position, bar)
         if hit is None:
@@ -121,15 +129,16 @@ class PaperBroker:
 
     # -- internals ---------------------------------------------------------
 
-    def _entry_price(self, order: BracketOrder, bar: Bar) -> float | None:
+    def _entry_fill(self, order: BracketOrder, bar: Bar) -> tuple[float, bool] | None:
+        """(price, filled_at_open), or None if the entry doesn't fill on this bar."""
         sign = order.side.sign
         market = self._slip(bar.open, buying=order.side is Side.LONG)
         if order.limit is None:
-            return market
+            return market, True
         if (order.limit - bar.open) * sign >= 0:  # marketable at the open
-            return market if (order.limit - market) * sign >= 0 else order.limit
+            return (market if (order.limit - market) * sign >= 0 else order.limit), True
         extreme = bar.low if sign > 0 else bar.high
-        return order.limit if _through(extreme, order.limit, -sign) else None
+        return (order.limit, False) if _through(extreme, order.limit, -sign) else None
 
     def _open(self, order: BracketOrder, bar: Bar, price: float) -> None:
         commission = order.qty * self._config.commission_per_share
@@ -180,16 +189,23 @@ def _expired(order: BracketOrder, moment: datetime) -> bool:
 def _exit_hit(position: Position, bar: Bar) -> tuple[float, str, bool] | None:
     """(price, reason, is_market_fill) if this bar triggers the stop or target."""
     sign = position.side.sign
-    adverse = bar.low if sign > 0 else bar.high
     favorable = bar.high if sign > 0 else bar.low
     if (bar.open - position.stop) * sign <= 0:
         return bar.open, "stop_gap", True
     if _through(bar.open, position.target, sign):
         return bar.open, "target_gap", False
-    if (adverse - position.stop) * sign <= 0:
-        return position.stop, "stop", True
+    if (hit := _stop_hit(position, bar)) is not None:
+        return hit
     if _through(favorable, position.target, sign):
         return position.target, "target", False
+    return None
+
+
+def _stop_hit(position: Position, bar: Bar) -> tuple[float, str, bool] | None:
+    """The stop, if this bar's adverse extreme reached it (no gap: fills at the stop)."""
+    adverse = bar.low if position.side.sign > 0 else bar.high
+    if (adverse - position.stop) * position.side.sign <= 0:
+        return position.stop, "stop", True
     return None
 
 
