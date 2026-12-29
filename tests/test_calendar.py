@@ -6,7 +6,6 @@ import pytest
 
 import daytrader.market as market
 
-xfail = pytest.mark.xfail(strict=True, reason="NYSE calendar not implemented yet")
 
 
 HOLIDAYS_2025 = [
@@ -30,7 +29,6 @@ def trading_days(year: int) -> list[date]:
     return days
 
 
-@xfail
 @pytest.mark.parametrize("year, holidays, count", [(2025, HOLIDAYS_2025, 250), (2026, HOLIDAYS_2026, 251)])
 def test_full_year_matches_the_published_nyse_calendar(year, holidays, count):
     days = trading_days(year)
@@ -39,7 +37,6 @@ def test_full_year_matches_the_published_nyse_calendar(year, holidays, count):
     assert sorted(d for d in weekdays if d.weekday() < 5 and d not in days) == holidays
 
 
-@xfail
 @pytest.mark.parametrize(
     "closed, open_",
     [
@@ -54,18 +51,15 @@ def test_weekend_holidays_are_observed_on_the_nearest_weekday(closed, open_):
     assert not market.is_trading_day(closed) and market.is_trading_day(open_)
 
 
-@xfail
 def test_new_year_on_a_saturday_is_not_observed_on_the_previous_friday():
     assert market.is_trading_day(date(2021, 12, 31))  # NYSE rule: no observance in the old year
     assert market.is_trading_day(date(2027, 12, 31))
 
 
-@xfail
 def test_juneteenth_is_a_holiday_only_from_2022():
     assert market.is_trading_day(date(2021, 6, 18))
 
 
-@xfail
 @pytest.mark.parametrize(
     "day, close",
     [
@@ -82,7 +76,6 @@ def test_early_closes(day, close):
     assert market.session_close(day) == close
 
 
-@xfail
 def test_business_days_back_skips_holidays():
     # Tue 2026-01-20, the day after MLK: 4 business days back skips Mon 01-19.
     assert market.business_days_back(date(2026, 1, 20), 4) == date(2026, 1, 13)

@@ -47,13 +47,11 @@ def early_risk() -> RiskManager:
     return risk
 
 
-@xfail
 def test_early_close_flattens_five_minutes_before_the_1300_close():
     risk = early_risk()
     assert not risk.should_flatten(at("12:54", EARLY)) and risk.should_flatten(at("12:55", EARLY))
 
 
-@xfail
 def test_early_close_entry_window_and_expiry_end_15_minutes_before_1300():
     risk = early_risk()
     assert risk.evaluate(SIGNAL, FLAT, at("12:44", EARLY)).approved
@@ -61,7 +59,6 @@ def test_early_close_entry_window_and_expiry_end_15_minutes_before_1300():
     assert risk.entry_expiry(at("12:44", EARLY)) == at("12:45", EARLY)
 
 
-@xfail
 def test_position_is_flattened_on_the_1255_bar_of_an_early_close_day():
     bars = (
         [make_bar(m, 100, 101, 99, 100, day=EARLY) for m in minutes("09:30", "09:45")]
@@ -75,7 +72,6 @@ def test_position_is_flattened_on_the_1255_bar_of_an_early_close_day():
         assert (trade.exit_reason, trade.closed_at) == ("eod", at("12:55", EARLY))
 
 
-@xfail
 def test_synthetic_bars_follow_the_calendar():
     first = next(iter(synthetic_bars(["A"], 1, start=date(2026, 1, 19))))  # MLK day
     assert first.ts.date() == date(2026, 1, 20)
@@ -83,7 +79,6 @@ def test_synthetic_bars_follow_the_calendar():
     assert last.ts == at("12:59", EARLY)
 
 
-@xfail
 def test_alpaca_regular_session_filter_uses_the_early_close():
     assert _regular_session(make_bar("12:59", 1, 1, 1, 1, day=EARLY))
     assert not _regular_session(make_bar("13:30", 1, 1, 1, 1, day=EARLY))

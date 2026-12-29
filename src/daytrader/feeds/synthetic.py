@@ -12,10 +12,8 @@ import random
 from collections.abc import Iterator, Sequence
 from datetime import date, datetime, timedelta
 
-from daytrader.market import ET, OPEN
+from daytrader.market import ET, OPEN, is_trading_day, session_close
 from daytrader.models import Bar
-
-SESSION_MINUTES = 390
 
 
 def synthetic_bars(
@@ -28,11 +26,12 @@ def synthetic_bars(
 ) -> Iterator[Bar]:
     rng = random.Random(seed)
     prices = {symbol: rng.uniform(20, 300) for symbol in symbols}
-    for day in _weekdays(start, days):
+    for day in _trading_days(start, days):
         for symbol in symbols:
             prices[symbol] *= 1 + rng.gauss(0, 0.01)  # overnight gap
         session_open = datetime.combine(day, OPEN, ET)
-        for minute in range(SESSION_MINUTES):
+        session_minutes = (datetime.combine(day, session_close(day), ET) - session_open) // timedelta(minutes=1)
+        for minute in range(session_minutes):
             ts = session_open + timedelta(minutes=minute)
             for symbol in symbols:
                 open_ = prices[symbol]
@@ -43,10 +42,10 @@ def synthetic_bars(
                 prices[symbol] = close
 
 
-def _weekdays(start: date, count: int) -> Iterator[date]:
+def _trading_days(start: date, count: int) -> Iterator[date]:
     day = start
     while count > 0:
-        if day.weekday() < 5:
+        if is_trading_day(day):
             yield day
             count -= 1
         day += timedelta(days=1)

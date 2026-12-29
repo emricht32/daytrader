@@ -11,7 +11,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
-from daytrader.market import CLOSE, ET, business_days_back, minutes_since_open, minutes_until_close, trading_day
+from daytrader.market import (
+    CLOSE, ET, business_days_back, minutes_since_open, minutes_until_close, session_close, trading_day,
+)
 from daytrader.models import AccountSnapshot, Side, Signal, check
 
 
@@ -25,7 +27,7 @@ class RiskConfig:
     no_entry_first_minutes: int = 5
     no_entry_last_minutes: int = 15
     entry_ttl_minutes: int = 2  # an approved entry must fill on a bar starting this soon, or it's canceled
-    flatten_at: time = time(15, 55)
+    flatten_at: time = time(15, 55)  # on early-close days: the same offset before the 13:00 close
     allow_short: bool = False
     enforce_pdt: bool = True
     pdt_equity_threshold: float = 25_000.0
@@ -104,7 +106,11 @@ class RiskManager:
         return self._halted
 
     def should_flatten(self, now: datetime) -> bool:
-        return now.astimezone(ET).time() >= self._config.flatten_at
+        return now >= self._flatten_time(trading_day(now))
+
+    def _flatten_time(self, day: date) -> datetime:
+        before_close = datetime.combine(day, CLOSE) - datetime.combine(day, self._config.flatten_at)
+        return datetime.combine(day, session_close(day), ET) - before_close
 
     def evaluate(self, signal: Signal, account: AccountSnapshot, now: datetime) -> Decision:
         c = self._config
@@ -146,8 +152,8 @@ class RiskManager:
         c = self._config
         day = trading_day(decided_at)
         window_end = min(
-            datetime.combine(day, CLOSE, ET) - timedelta(minutes=c.no_entry_last_minutes),
-            datetime.combine(day, c.flatten_at, ET),
+            datetime.combine(day, session_close(day), ET) - timedelta(minutes=c.no_entry_last_minutes),
+            self._flatten_time(day),
         )
         return min(window_end, decided_at + timedelta(minutes=c.entry_ttl_minutes))
 
