@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import tomllib
 import typing
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import time
 from pathlib import Path
 
@@ -50,12 +50,17 @@ def load_dotenv(path: Path) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
-def _build[T](cls: type[T], table: dict) -> T:
-    names = {f.name for f in fields(cls)}
-    _reject_unknown(table, names, cls.__name__)
+def override[T](config: T, table: dict) -> T:
+    """``config`` with ``table``'s values, under the same checks as the TOML file: unknown
+    keys, wrong types and out-of-range values are errors."""
+    cls = type(config)
+    _reject_unknown(table, {f.name for f in fields(cls)}, cls.__name__)
     hints = typing.get_type_hints(cls)
-    values = {key: _coerce(f"{cls.__name__}.{key}", hints[key], value) for key, value in table.items()}
-    return cls(**values)
+    return replace(config, **{key: _coerce(f"{cls.__name__}.{key}", hints[key], value) for key, value in table.items()})
+
+
+def _build[T](cls: type[T], table: dict) -> T:
+    return override(cls(), table)
 
 
 def _coerce(key: str, hint: object, value: object) -> object:

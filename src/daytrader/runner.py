@@ -16,7 +16,7 @@ from daytrader.config import Settings
 from daytrader.engine import Engine
 from daytrader.journal import MEMORY, Journal
 from daytrader.metrics import Report, summarize
-from daytrader.models import Bar
+from daytrader.models import Bar, Trade
 from daytrader.risk import RiskManager
 from daytrader.strategies.orb import OpeningRangeBreakout
 
@@ -33,6 +33,7 @@ class BacktestResult:
     rejections: Counter[str]
     ignored_bars: int = 0
     unresolved: tuple[str, ...] = ()  # open at end of data; excluded from the report
+    trades: tuple[Trade, ...] = ()  # the closed trades the report summarizes
 
 
 def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) -> Engine:
@@ -68,6 +69,7 @@ def run_backtest(settings: Settings, bars: Iterable[Bar], journal_path: str | Pa
         engine.rejections,
         engine.ignored_bars,
         tuple(engine.unresolved),
+        tuple(engine.trades),
     )
 
 

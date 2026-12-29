@@ -80,6 +80,28 @@ timestamp,symbol,open,high,low,close,volume
 2026-01-05T09:30:00,AAPL,190.10,190.40,189.95,190.30,120000
 ```
 
+## Tuning without fooling yourself: `walkforward`
+
+Tweaking settings until `backtest` looks good fits them to that data, and the result
+flatters the strategy. `walkforward` tunes on one stretch of days and judges on the unseen
+days right after, rolling forward through the file:
+
+```sh
+uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid reward_risk=1.5,2,3
+```
+
+* Each window tries every grid combination on `--train-days` (default 120). It picks the
+  highest profit factor with at least `--min-train-trades` (default 20) trades, then
+  trades that setting once on the next `--test-days` (default 20).
+* The verdict uses **only the test-day trades**. Grid names are `[strategy.orb]` keys,
+  checked like the config file. Risk limits are never tuned.
+* Read the per-window lines too. If the chosen setting changes every window, there's
+  probably no stable edge to find.
+
+On the 250-day, 5-symbol random walk (seed 11), the plain backtest shows **+$2,035**
+(PF 1.13), and walk-forward on the same bars shows **−$410** (PF 0.90). That gap is what
+overfitting looks like.
+
 ## Architecture
 
 ```
@@ -140,7 +162,8 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 
 1. (done) Core engine, paper broker, risk manager, ORB strategy, backtests
 2. (done) Alpaca history (`fetch`) and live paper trading (`paper`)
-3. Backtest ORB on a year+ of real data; tune or replace it until the verdict says GO
+3. Backtest ORB on a year+ of real data with `walkforward`; tune or replace it until the
+   out-of-sample verdict says GO
 4. MCP server: `status`, `pnl`, `pause`, `flatten_all` (small JSON responses = few tokens)
 5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
 6. Optional: once-a-day LLM journal review (a few thousand tokens per day)

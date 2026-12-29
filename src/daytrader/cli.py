@@ -65,6 +65,16 @@ def _print_backtest(settings: Settings, bars, journal: str | None) -> None:
         print(f"UNRESOLVED      {', '.join(result.unresolved)} still open at end of data, excluded from P&L")
 
 
+def _walkforward(args: argparse.Namespace, settings: Settings) -> None:
+    from daytrader.walkforward import format_walk_forward, parse_grid, walk_forward
+
+    result = walk_forward(
+        settings, load_csv(args.csv), parse_grid(args.grid, settings.orb),
+        train_days=args.train_days, test_days=args.test_days, min_train_trades=args.min_train_trades,
+    )
+    print(format_walk_forward(result))
+
+
 def _fetch(args: argparse.Namespace, settings: Settings) -> None:
     from daytrader.feeds.alpaca import Credentials, fetch_bars
 
@@ -111,6 +121,19 @@ def _parser() -> argparse.ArgumentParser:
     backtest = commands.add_parser("backtest", help="replay historical 1-minute bars from CSV")
     backtest.add_argument("csv", type=Path)
     backtest.set_defaults(handler=_backtest)
+
+    walkforward = commands.add_parser(
+        "walkforward", help="tune strategy settings on past days, judge them on the unseen days after"
+    )
+    walkforward.add_argument("csv", type=Path)
+    walkforward.add_argument("--train-days", type=int, default=120, help="trading days to pick settings on (default 120)")
+    walkforward.add_argument("--test-days", type=int, default=20, help="unseen trading days to trade them on (default 20)")
+    walkforward.add_argument("--min-train-trades", type=int, default=20, help="ignore settings with fewer training trades")
+    walkforward.add_argument(
+        "--grid", action="append", default=[], metavar="NAME=V1,V2",
+        help="[strategy.orb] values to try, repeatable, e.g. --grid range_minutes=5,15,30",
+    )
+    walkforward.set_defaults(handler=_walkforward)
 
     demo = commands.add_parser("demo", help="run on synthetic random-walk bars (should NOT be profitable)")
     demo.add_argument("--symbols", default="AAPL,MSFT,NVDA")
