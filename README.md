@@ -10,15 +10,51 @@ No LLM in the trade loop: zero tokens per trade, deterministic, backtestable.
 ## Quick start
 
 ```sh
-uv sync                                  # Python 3.12+, no runtime deps
+uv sync                                  # Python 3.12+
 uv run pytest -q                         # all tests should pass
 uv run daytrader demo                    # synthetic random-walk data
-uv run daytrader backtest data/bars.csv  # your historical 1-minute bars
-uv run daytrader --config config.toml --journal data/backtest.db demo
 ```
 
 The demo runs on a random walk, so it **should lose a little** after slippage.
 If a strategy ever looks profitable on random data, the backtester is lying.
+
+## Alpaca: real data for backtests and live paper trading
+
+Alpaca is only the **data source**. Every fill is simulated by the built-in PaperBroker,
+so no orders are ever sent anywhere.
+
+1. Create a free account at alpaca.markets and generate **paper** API keys.
+2. `cp .env.example .env` and paste the keys in (`.env` is gitignored).
+
+```sh
+# real history -> backtest (the free plan allows historical SIP data except the latest 15 min)
+uv run daytrader fetch --symbols AAPL,MSFT,NVDA,AMD,META --start 2025-01-01 --end 2026-12-01
+uv run daytrader backtest data/bars.csv
+
+# connectivity check, works 24/7 (streams the fake symbol FAKEPACA)
+uv run daytrader -v paper --symbols FAKEPACA --feed test
+
+# live paper trading: start BEFORE 09:30 ET so the opening range gets built
+uv run daytrader paper --symbols AAPL,MSFT,NVDA,AMD,META
+```
+
+Paper mode journals to `data/paper.db` and **resumes** from it on restart: paper equity,
+the PDT counter and today's trade count all carry over, so a restart can't reset your limits.
+Ctrl-C flattens any open paper positions before exiting.
+
+Free-plan caveats:
+* The live stream is **IEX only**: bars are built from IEX trades (a small slice of total
+  volume), so prices differ slightly from the consolidated tape and thin symbols can skip
+  minutes. Stick to liquid names.
+* One stream connection at a time, and a cap on streamed symbols. Don't run two sessions.
+* Bars missed during a reconnect are not replayed.
+
+## Backtesting your own data
+
+```sh
+uv run daytrader backtest data/bars.csv
+uv run daytrader --config config.toml --journal data/backtest.db backtest data/bars.csv
+```
 
 CSV format (bar start times, naive = US/Eastern):
 
@@ -31,12 +67,14 @@ timestamp,symbol,open,high,low,close,volume
 
 ```
 Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
-            │
-            ├──► RiskManager (size, kill switch, PDT, entry window)
-            │
-            ├──► Broker protocol ─► PaperBroker  (backtest + paper trading)
-            │                    └► WebullBroker (TODO, live)
-            └──► Journal (SQLite: decisions, trades, events)
+  ▲         │
+  │         ├──► RiskManager (size, kill switch, PDT, entry window)
+  │         │
+  │         ├──► Broker protocol ─► PaperBroker  (backtest + paper trading)
+  │         │                    └► WebullBroker (TODO, live)
+  │         └──► Journal (SQLite: decisions, trades, events)
+  │
+  CSV file | synthetic | Alpaca REST (fetch) | Alpaca WebSocket (paper)
 ```
 
 * **One engine for all modes.** Backtest, paper and live differ only in the bar source
@@ -67,11 +105,14 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 * Market holidays are not modeled (PDT window counts weekdays).
 * Cash-account settlement (T+1) is not modeled; use a margin account or keep size small.
 * Intrabar order of high/low is unknown; the stop-first assumption is deliberate.
+* Restarting mid-day resets the daily-loss baseline to the equity at restart.
+* Starting the paper session after 09:45 ET means no ORB trades that day (no opening range).
 
 ## Roadmap
 
 1. (done) Core engine, paper broker, risk manager, ORB strategy, backtests
-2. Live market data feed → paper trade in real time (Webull OpenAPI or Alpaca IEX)
-3. MCP server: `status`, `pnl`, `pause`, `flatten_all` (small JSON responses = few tokens)
-4. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
-5. Optional: once-a-day LLM journal review (a few thousand tokens per day)
+2. (done) Alpaca history (`fetch`) and live paper trading (`paper`)
+3. Backtest ORB on a year+ of real data; tune or replace it until the verdict says GO
+4. MCP server: `status`, `pnl`, `pause`, `flatten_all` (small JSON responses = few tokens)
+5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
+6. Optional: once-a-day LLM journal review (a few thousand tokens per day)

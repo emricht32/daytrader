@@ -1,0 +1,146 @@
+"""Alpaca adapters against fake servers. No network, no keys."""
+
+import asyncio
+import json
+from collections import deque
+from datetime import date, datetime, time
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from websockets.exceptions import ConnectionClosedError
+
+from daytrader.feeds.alpaca import AlpacaError, BarStream, Credentials, fetch_bars, parse_stream_message
+from daytrader.market import ET
+
+CREDS = Credentials("key-id", "secret")
+CONNECTED = '[{"T":"success","msg":"connected"}]'
+AUTHENTICATED = '[{"T":"success","msg":"authenticated"}]'
+SUBSCRIBED = '[{"T":"subscription","trades":[],"quotes":[],"bars":["AAPL"]}]'
+
+
+def raw_bar(t: str, close: float = 100.5, symbol: str | None = None) -> dict:
+    bar = {"t": t, "o": 100, "h": 101, "l": 99, "c": close, "v": 1234}
+    return {"T": "b", "S": symbol, **bar} if symbol else bar
+
+
+# -- credentials ----------------------------------------------------------
+
+
+def test_credentials_from_env_and_never_printed():
+    creds = Credentials.from_env({"APCA_API_KEY_ID": "abc", "APCA_API_SECRET_KEY": "shh"})
+    assert creds.headers == {"APCA-API-KEY-ID": "abc", "APCA-API-SECRET-KEY": "shh"}
+    assert "shh" not in repr(creds) and "abc" not in repr(creds)
+
+
+def test_missing_credentials_is_a_clear_error():
+    with pytest.raises(AlpacaError, match="APCA_API_KEY_ID"):
+        Credentials.from_env({})
+
+
+# -- REST history ---------------------------------------------------------
+
+
+def test_fetch_pages_filters_to_regular_session_and_sorts():
+    pages = deque([
+        {"bars": {"MSFT": [raw_bar("2026-01-05T14:31:00Z")], "AAPL": [raw_bar("2026-01-05T14:30:00Z")]}, "next_page_token": "p2"},
+        {"bars": {"AAPL": [raw_bar("2026-01-05T13:00:00Z"), raw_bar("2026-01-05T21:00:00Z"), raw_bar("2026-01-05T14:31:00Z")]}, "next_page_token": None},
+    ])
+    calls = []
+
+    def fake_get(url, headers):
+        calls.append((parse_qs(urlparse(url).query), headers))
+        return pages.popleft()
+
+    start, end = datetime.combine(date(2026, 1, 5), time(0), ET), datetime.combine(date(2026, 1, 6), time(0), ET)
+    bars = fetch_bars(CREDS, ["AAPL", "MSFT"], start, end, http_get=fake_get)
+
+    assert [(b.symbol, b.ts.strftime("%H:%M")) for b in bars] == [("AAPL", "09:30"), ("AAPL", "09:31"), ("MSFT", "09:31")]
+    first_query, headers = calls[0]
+    assert first_query["symbols"] == ["AAPL,MSFT"] and first_query["timeframe"] == ["1Min"]
+    assert first_query["start"] == ["2026-01-05T05:00:00Z"] and first_query["feed"] == ["sip"]
+    assert headers["APCA-API-KEY-ID"] == "key-id"
+    assert calls[1][0]["page_token"] == ["p2"]
+
+
+# -- WebSocket stream -----------------------------------------------------
+
+
+class FakeSocket:
+    def __init__(self, replies, messages=(), error: Exception | None = None):
+        self.replies, self.messages, self.error, self.sent = deque(replies), list(messages), error, []
+
+    async def recv(self):
+        return self.replies.popleft()
+
+    async def send(self, message):
+        self.sent.append(json.loads(message))
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def __aiter__(self):
+        for message in self.messages:
+            yield message
+        if self.error:
+            raise self.error
+
+
+def fake_connect(*sockets_or_errors):
+    queue = deque(sockets_or_errors)
+
+    def connect(url):
+        item = queue.popleft()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    return connect
+
+
+async def take(stream: BarStream, count: int):
+    bars = []
+    async for bar in stream.bars():
+        bars.append(bar)
+        if len(bars) == count:
+            return bars
+
+
+def test_parse_stream_message_keeps_only_bars():
+    message = json.dumps([raw_bar("2026-01-05T15:00:00Z", symbol="AAPL"), {"T": "t", "S": "AAPL", "p": 1}])
+    (bar,) = parse_stream_message(message)
+    assert (bar.symbol, bar.ts.strftime("%H:%M"), bar.close) == ("AAPL", "10:00", 100.5)
+
+
+def test_stream_handshake_and_bars():
+    socket = FakeSocket([CONNECTED, AUTHENTICATED, SUBSCRIBED], [json.dumps([raw_bar("2026-01-05T15:00:00Z", symbol="AAPL")])])
+    stream = BarStream(CREDS, ["AAPL"], connect=fake_connect(socket))
+    (bar,) = asyncio.run(take(stream, 1))
+    assert bar.symbol == "AAPL"
+    assert socket.sent == [
+        {"action": "auth", "key": "key-id", "secret": "secret"},
+        {"action": "subscribe", "bars": ["AAPL"]},
+    ]
+
+
+def test_auth_failure_is_fatal():
+    socket = FakeSocket([CONNECTED, '[{"T":"error","code":402,"msg":"auth failed"}]'])
+    stream = BarStream(CREDS, ["AAPL"], connect=fake_connect(socket))
+    with pytest.raises(AlpacaError, match="402"):
+        asyncio.run(take(stream, 1))
+
+
+def test_reconnects_after_network_errors():
+    bar_message = json.dumps([raw_bar("2026-01-05T15:00:00Z", symbol="AAPL")])
+    dropped = FakeSocket([CONNECTED, AUTHENTICATED, SUBSCRIBED], [bar_message], error=ConnectionClosedError(None, None))
+    healthy = FakeSocket([CONNECTED, AUTHENTICATED, SUBSCRIBED], [bar_message])
+    connect = fake_connect(OSError("network down"), dropped, healthy)
+    stream = BarStream(CREDS, ["AAPL"], connect=connect, initial_backoff=0)
+    assert len(asyncio.run(take(stream, 2))) == 2
+
+
+def test_unknown_feed_rejected():
+    with pytest.raises(ValueError):
+        BarStream(CREDS, ["AAPL"], feed="nasdaq")

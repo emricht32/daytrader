@@ -2,7 +2,6 @@ from dataclasses import replace
 
 import pytest
 
-from daytrader.backtest import run_backtest
 from daytrader.brokers import PaperBroker
 from daytrader.config import Settings
 from daytrader.engine import Engine
@@ -11,6 +10,7 @@ from daytrader.journal import Journal
 from daytrader.market import ET
 from daytrader.metrics import MIN_TRADES, verdict
 from daytrader.risk import RiskConfig, RiskManager
+from daytrader.runner import run_backtest
 from daytrader.strategies import OpeningRangeBreakout
 
 from helpers import make_bar, minutes

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
+from daytrader.market import trading_day
 from daytrader.models import Signal, Trade
 from daytrader.risk import Decision
 
@@ -77,6 +78,14 @@ class Journal:
     def trades(self, limit: int = 100) -> list[dict]:
         rows = self._db.execute("SELECT * FROM trades ORDER BY id DESC LIMIT ?", (limit,))
         return [dict(row) for row in rows]
+
+    def realized_pnl(self) -> float:
+        return self._db.execute("SELECT COALESCE(SUM(pnl), 0) FROM trades").fetchone()[0]
+
+    def entry_days(self) -> list[date]:
+        """Trading day of every approved entry, oldest first."""
+        rows = self._db.execute("SELECT ts FROM decisions WHERE approved = 1 ORDER BY id")
+        return [trading_day(datetime.fromisoformat(ts)) for (ts,) in rows]
 
     def _write(self, sql: str, params: tuple) -> None:
         with self._db:  # commit per write so a crash never loses the record

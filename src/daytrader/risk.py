@@ -7,6 +7,7 @@ per-day state but does no I/O, so it's trivially testable.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
@@ -45,8 +46,8 @@ class Decision:
 class RiskManager:
     def __init__(self, config: RiskConfig = RiskConfig()) -> None:
         self._config = config
+        self._day: date | None = None
         self._day_start_equity = 0.0
-        self._trades_today = 0
         self._halted = False
         self._entry_days: list[date] = []  # every entry is a day trade: we always flatten by the close
 
@@ -54,9 +55,13 @@ class RiskManager:
     def halted(self) -> bool:
         return self._halted
 
+    def restore_entries(self, days: Iterable[date]) -> None:
+        """Reload past entries (from the journal) so a restart can't reset the PDT or per-day limits."""
+        self._entry_days.extend(days)
+
     def start_day(self, day: date, equity: float) -> None:
+        self._day = day
         self._day_start_equity = equity
-        self._trades_today = 0
         self._halted = False
         window_start = business_days_back(day, 4)  # 5 business days including today
         self._entry_days = [d for d in self._entry_days if d >= window_start]
@@ -86,7 +91,7 @@ class RiskManager:
             return Decision.reject("already in symbol")
         if account.open_count >= c.max_open_positions:
             return Decision.reject("max open positions")
-        if self._trades_today >= c.max_trades_per_day:
+        if self._entry_days.count(self._day) >= c.max_trades_per_day:
             return Decision.reject("max trades per day")
         if self._pdt_blocked(account.equity):
             return Decision.reject("PDT limit")
@@ -96,7 +101,6 @@ class RiskManager:
         return Decision(approved=True, qty=qty)
 
     def record_entry(self, day: date) -> None:
-        self._trades_today += 1
         self._entry_days.append(day)
 
     def _in_entry_window(self, now: datetime) -> bool:

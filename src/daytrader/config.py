@@ -3,6 +3,7 @@ fall back to a default risk limit."""
 
 from __future__ import annotations
 
+import os
 import tomllib
 import typing
 from dataclasses import dataclass, field, fields
@@ -34,6 +35,18 @@ def load_settings(path: Path | None) -> Settings:
         risk=_build(RiskConfig, raw.get("risk", {})),
         orb=_build(OrbConfig, strategy.get("orb", {})),
     )
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal KEY=VALUE loader for secrets. Variables already in the environment win."""
+    if not path.is_file():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
 def _build[T](cls: type[T], table: dict) -> T:

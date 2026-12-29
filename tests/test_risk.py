@@ -75,6 +75,13 @@ def test_max_trades_per_day():
     assert risk.evaluate(LONG, account(), at("10:00")).reason == "max trades per day"
 
 
+def test_restored_entries_count_toward_limits():
+    risk = RiskManager(RiskConfig(max_trades_per_day=1))
+    risk.restore_entries([MONDAY])
+    risk.start_day(MONDAY, 20_000)
+    assert risk.evaluate(LONG, account(20_000), at("10:00")).reason == "max trades per day"
+
+
 def test_pdt_blocks_fourth_day_trade_under_25k():
     risk = manager(RiskConfig(), equity=20_000)
     for day in (date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7)):

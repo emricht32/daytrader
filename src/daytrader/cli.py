@@ -1,41 +1,115 @@
-"""Command line: ``daytrader backtest data.csv`` or ``daytrader demo``."""
+"""Command line: backtest, demo, fetch (Alpaca history) and paper (Alpaca live bars)."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import logging
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
-from daytrader.backtest import run_backtest
-from daytrader.config import load_settings
-from daytrader.feeds import load_csv, synthetic_bars
-from daytrader.journal import MEMORY
+from daytrader.config import Settings, load_dotenv, load_settings
+from daytrader.feeds import load_csv, save_csv, synthetic_bars
+from daytrader.journal import MEMORY, Journal
+from daytrader.market import ET
 from daytrader.metrics import format_report
+from daytrader.runner import build_engine, run_backtest, run_live
+
+PAPER_JOURNAL = Path("data/paper.db")
 
 
 def main(argv: list[str] | None = None) -> None:
     args = _parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO if args.command == "paper" else logging.WARNING,
+        format="%(asctime)s %(levelname)-7s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    load_dotenv(Path(".env"))
     settings = load_settings(args.config)
-    if args.command == "backtest":
-        bars = load_csv(args.csv)
-    else:
-        bars = synthetic_bars([s.strip().upper() for s in args.symbols.split(",")], args.days, seed=args.seed)
-    result = run_backtest(settings, bars, args.journal)
+    try:
+        args.handler(args, settings)
+    except Exception as exc:  # AlpacaError, bad CSV, bad config: one clean line, not a traceback
+        if args.verbose:
+            raise
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _backtest(args: argparse.Namespace, settings: Settings) -> None:
+    _print_backtest(settings, load_csv(args.csv), args.journal)
+
+
+def _demo(args: argparse.Namespace, settings: Settings) -> None:
+    _print_backtest(settings, synthetic_bars(_symbols(args.symbols), args.days, seed=args.seed), args.journal)
+
+
+def _print_backtest(settings: Settings, bars, journal: str | None) -> None:
+    result = run_backtest(settings, bars, journal or MEMORY)
     print(format_report(result.report, result.rejections))
+
+
+def _fetch(args: argparse.Namespace, settings: Settings) -> None:
+    from daytrader.feeds.alpaca import Credentials, fetch_bars
+
+    start = datetime.combine(args.start, time(0), ET)
+    end = datetime.combine(args.end + timedelta(days=1), time(0), ET)  # --end is inclusive
+    bars = fetch_bars(Credentials.from_env(), _symbols(args.symbols), start, end, feed=args.feed)
+    print(f"saved {save_csv(bars, args.out)} bars to {args.out}")
+
+
+def _paper(args: argparse.Namespace, settings: Settings) -> None:
+    from daytrader.feeds.alpaca import BarStream, Credentials
+
+    feed = BarStream(Credentials.from_env(), _symbols(args.symbols), feed=args.feed)
+    journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
+    with Journal(journal_path) as journal:
+        engine = build_engine(settings, journal, resume=True)
+        logging.info("paper trading %s; Ctrl-C to stop (open paper positions get flattened)", args.symbols)
+        try:
+            asyncio.run(run_live(engine, feed))
+        except KeyboardInterrupt:
+            pass
+        session_pnl = sum(trade.pnl for trade in engine.trades)
+        print(f"\nsession: {len(engine.trades)} trades, P&L ${session_pnl:+,.2f}, journal {journal_path}")
+
+
+def _symbols(text: str) -> list[str]:
+    return [symbol.strip().upper() for symbol in text.split(",") if symbol.strip()]
+
+
+def _date(text: str):
+    return datetime.strptime(text, "%Y-%m-%d").date()
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="daytrader", description="Rules-based day trading with a built-in paper broker.")
     parser.add_argument("--config", type=Path, help="TOML settings file (defaults are used if omitted)")
-    parser.add_argument("--journal", default=MEMORY, help="SQLite journal path (default: in-memory)")
+    parser.add_argument("--journal", help=f"SQLite journal path (backtests: in-memory, paper: {PAPER_JOURNAL})")
+    parser.add_argument("-v", "--verbose", action="store_true", help="log every bar and show full tracebacks")
     commands = parser.add_subparsers(dest="command", required=True)
 
     backtest = commands.add_parser("backtest", help="replay historical 1-minute bars from CSV")
     backtest.add_argument("csv", type=Path)
+    backtest.set_defaults(handler=_backtest)
 
     demo = commands.add_parser("demo", help="run on synthetic random-walk bars (should NOT be profitable)")
     demo.add_argument("--symbols", default="AAPL,MSFT,NVDA")
     demo.add_argument("--days", type=int, default=60)
     demo.add_argument("--seed", type=int, default=7)
+    demo.set_defaults(handler=_demo)
+
+    fetch = commands.add_parser("fetch", help="download Alpaca 1-minute bars to CSV for backtesting")
+    fetch.add_argument("--symbols", required=True)
+    fetch.add_argument("--start", type=_date, required=True, help="YYYY-MM-DD")
+    fetch.add_argument("--end", type=_date, required=True, help="YYYY-MM-DD, inclusive")
+    fetch.add_argument("--out", type=Path, default=Path("data/bars.csv"))
+    fetch.add_argument("--feed", choices=["sip", "iex"], default="sip")
+    fetch.set_defaults(handler=_fetch)
+
+    paper = commands.add_parser("paper", help="paper trade live Alpaca minute bars with the built-in paper broker")
+    paper.add_argument("--symbols", required=True)
+    paper.add_argument("--feed", choices=["iex", "sip", "test"], default="iex", help="test = FAKEPACA, works 24/7")
+    paper.set_defaults(handler=_paper)
     return parser
 
 

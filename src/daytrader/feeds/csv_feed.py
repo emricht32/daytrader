@@ -6,6 +6,7 @@ Timestamps are ISO 8601 bar *start* times. Naive timestamps are treated as US/Ea
 from __future__ import annotations
 
 import csv
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from daytrader.market import ET
 from daytrader.models import Bar
 
 REQUIRED_COLUMNS = ("timestamp", "symbol", "open", "high", "low", "close")
+COLUMNS = (*REQUIRED_COLUMNS, "volume")
 
 
 def load_csv(path: Path) -> list[Bar]:
@@ -24,6 +26,19 @@ def load_csv(path: Path) -> list[Bar]:
         bars = [_parse(row) for row in reader]
     bars.sort(key=lambda bar: (bar.ts, bar.symbol))
     return bars
+
+
+def save_csv(bars: Iterable[Bar], path: Path) -> int:
+    """Write bars in the format ``load_csv`` reads. Returns the row count."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(COLUMNS)
+        for bar in bars:
+            writer.writerow((bar.ts.isoformat(), bar.symbol, bar.open, bar.high, bar.low, bar.close, bar.volume))
+            count += 1
+    return count
 
 
 def _parse(row: dict[str, str]) -> Bar:

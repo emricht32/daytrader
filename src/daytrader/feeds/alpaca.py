@@ -1,0 +1,198 @@
+"""Alpaca market data: historical 1-minute bars (REST) and live minute bars (WebSocket).
+
+Alpaca is only a DATA source here. Fills are simulated by the built-in PaperBroker.
+Keys come from APCA_API_KEY_ID / APCA_API_SECRET_KEY, Alpaca's own variable names.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from websockets.asyncio.client import connect as websocket_connect
+from websockets.exceptions import WebSocketException
+
+from daytrader.market import ET, minutes_since_open, minutes_until_close
+from daytrader.models import Bar
+
+log = logging.getLogger(__name__)
+
+BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
+STREAM_URLS = {
+    "iex": "wss://stream.data.alpaca.markets/v2/iex",  # free plan
+    "sip": "wss://stream.data.alpaca.markets/v2/sip",  # paid plan
+    "test": "wss://stream.data.alpaca.markets/v2/test",  # symbol FAKEPACA, 24/7 connectivity check
+}
+PAGE_LIMIT = 10_000
+
+HttpGet = Callable[[str, Mapping[str, str]], dict]
+
+
+class AlpacaError(RuntimeError):
+    """Fatal problem talking to Alpaca: bad keys, plan limits, bad request."""
+
+
+@dataclass(frozen=True, slots=True)
+class Credentials:
+    key_id: str = field(repr=False)
+    secret_key: str = field(repr=False)
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> Credentials:
+        key_id = env.get("APCA_API_KEY_ID", "")
+        secret_key = env.get("APCA_API_SECRET_KEY", "")
+        if not key_id or not secret_key:
+            raise AlpacaError("APCA_API_KEY_ID and APCA_API_SECRET_KEY must be set (see .env.example)")
+        return cls(key_id, secret_key)
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"APCA-API-KEY-ID": self.key_id, "APCA-API-SECRET-KEY": self.secret_key}
+
+
+def parse_bar(symbol: str, raw: Mapping) -> Bar:
+    """Alpaca bar JSON (same shape for REST and stream). ``t`` is the bar start in UTC."""
+    ts = datetime.fromisoformat(raw["t"]).astimezone(ET)
+    return Bar(symbol, ts, float(raw["o"]), float(raw["h"]), float(raw["l"]), float(raw["c"]), float(raw.get("v", 0)))
+
+
+def _raise_if_error(item: Mapping) -> None:
+    if item.get("T") == "error":
+        raise AlpacaError(f"Alpaca stream error {item.get('code')}: {item.get('msg')}")
+
+
+# -- historical bars (REST) -----------------------------------------------
+
+
+def _http_get(url: str, headers: Mapping[str, str]) -> dict:
+    request = urllib.request.Request(url, headers=dict(headers))
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode(errors="replace")[:300]
+        raise AlpacaError(f"Alpaca data API returned {exc.code}: {body}") from None
+
+
+def fetch_bars(
+    credentials: Credentials,
+    symbols: Sequence[str],
+    start: datetime,
+    end: datetime,
+    *,
+    feed: str = "sip",
+    http_get: HttpGet = _http_get,
+) -> list[Bar]:
+    """Regular-session, split-adjusted 1-minute bars in [start, end), sorted by time.
+
+    The free plan serves historical SIP data except for the most recent 15 minutes.
+    """
+    params: dict[str, str | int] = {
+        "symbols": ",".join(symbols),
+        "timeframe": "1Min",
+        "start": _rfc3339(start),
+        "end": _rfc3339(end),
+        "limit": PAGE_LIMIT,
+        "feed": feed,
+        "adjustment": "split",
+        "sort": "asc",
+    }
+    bars: list[Bar] = []
+    while True:
+        page = http_get(f"{BARS_URL}?{urllib.parse.urlencode(params)}", credentials.headers)
+        for symbol, raw_bars in (page.get("bars") or {}).items():
+            bars.extend(bar for bar in (parse_bar(symbol, raw) for raw in raw_bars) if _regular_session(bar))
+        token = page.get("next_page_token")
+        if not token:
+            break
+        params["page_token"] = token
+        log.info("fetched %d bars so far", len(bars))
+    bars.sort(key=lambda bar: (bar.ts, bar.symbol))
+    return bars
+
+
+def _regular_session(bar: Bar) -> bool:
+    return minutes_since_open(bar.ts) >= 0 and minutes_until_close(bar.ts) > 0
+
+
+def _rfc3339(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+# -- live bars (WebSocket) ------------------------------------------------
+
+
+def parse_stream_message(message: str | bytes) -> list[Bar]:
+    bars = []
+    for item in json.loads(message):
+        _raise_if_error(item)
+        if item.get("T") == "b":
+            bars.append(parse_bar(item["S"], item))
+    return bars
+
+
+class BarStream:
+    """Live minute bars. Network drops reconnect with backoff; auth and plan errors are fatal.
+
+    Alpaca doesn't replay bars missed while disconnected, so a reconnect can leave gaps.
+    """
+
+    def __init__(
+        self,
+        credentials: Credentials,
+        symbols: Sequence[str],
+        *,
+        feed: str = "iex",
+        connect: Callable = websocket_connect,
+        initial_backoff: float = 1.0,
+        max_backoff: float = 60.0,
+    ) -> None:
+        if feed not in STREAM_URLS:
+            raise ValueError(f"feed must be one of {sorted(STREAM_URLS)}, got {feed!r}")
+        self._credentials = credentials
+        self._symbols = list(symbols)
+        self._url = STREAM_URLS[feed]
+        self._connect = connect
+        self._initial_backoff = initial_backoff
+        self._max_backoff = max_backoff
+
+    async def bars(self) -> AsyncIterator[Bar]:
+        backoff = self._initial_backoff
+        while True:
+            try:
+                async with self._connect(self._url) as socket:
+                    await self._handshake(socket)
+                    log.info("streaming %d symbols from %s", len(self._symbols), self._url)
+                    backoff = self._initial_backoff
+                    async for message in socket:
+                        for bar in parse_stream_message(message):
+                            yield bar
+                reason = "server closed the connection"
+            except (OSError, WebSocketException) as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+            log.warning("stream disconnected (%s); reconnecting in %.0fs", reason, backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, self._max_backoff)
+
+    async def _handshake(self, socket) -> None:
+        await _expect(socket, "success", "connected")
+        await socket.send(json.dumps({"action": "auth", "key": self._credentials.key_id, "secret": self._credentials.secret_key}))
+        await _expect(socket, "success", "authenticated")
+        await socket.send(json.dumps({"action": "subscribe", "bars": self._symbols}))
+        await _expect(socket, "subscription")
+
+
+async def _expect(socket, kind: str, msg: str | None = None) -> None:
+    for item in json.loads(await socket.recv()):
+        _raise_if_error(item)
+        if item.get("T") == kind and msg in (None, item.get("msg")):
+            return
+    raise AlpacaError(f"unexpected handshake reply from Alpaca, wanted {kind} {msg or ''}".rstrip())
