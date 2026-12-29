@@ -2,8 +2,8 @@
 
 **Base:** `ae429c1`. **Head:** `f28f894`. **Result:** 132 tests pass. Every recheck finding was
 first added as a **strict xfail** test that failed on `ae429c1` (`cbc1325`). The markers were
-removed only once a fix made the test pass, so each claim below is backed by a test that
-used to fail. Still paper-only. Nothing here was validated against real credentials or the
+removed only once a fix made the test pass. Some claims below are backed by **guard** tests
+that already passed before the fix (corrected per `HANDOFF_RECHECK_RESPONSE_REVIEW.md`). Still paper-only. Nothing here was validated against real credentials or the
 real Alpaca feed, and nothing here is a profitability claim.
 
 ## Findings
@@ -32,13 +32,13 @@ real Alpaca feed, and nothing here is a profitability claim.
 ## Behavior changes to know about
 
 - **Timing shifted by one minute.** Signals and flatten are decided at bar end. The EOD flatten is decided at 15:55:00 (end of the 15:54 bar) and fills on the 15:55 bar.
-- **60-day demo:** 39 trades in both versions; P&L −$738.95 → −$739.34. **250-day, 5-symbol demo:** 175 trades, identical at every commit since `ce2a659`. My earlier summary called that run "39 trades". That was wrong: it mixed it up with the 60-day demo.
+- **60-day demo:** 39 trades in both versions; P&L −$738.95 → −$739.34. **250-day, 5-symbol demo:** ~~175 trades, identical at every commit since `ce2a659`~~ wrong. The reviewer measured 432 trades (−$1,111.13) at `ae429c1` and 465 (+$1,346.76) at `f28f894` (confirmed: 465 / +$1,346.76 still at `bdda351`). My earlier summary called that run "39 trades". That was wrong too: it mixed it up with the 60-day demo.
 - **Pending (unfilled) entries are not persisted.** A crash drops them, which errs on the safe side, and they don't count toward PDT.
-- **Saved marks can be stale.** Checkpoints are written when trades close or the position set or exit requests change, not on every mark update (that would be ~97k disk syncs per year of backtest). After a crash, a restored mark can lag by at most one change, and it's replaced by the symbol's next bar.
+- **Saved marks can be stale.** Checkpoints are written when trades close or the position set or exit requests change, not on every mark update (that would be ~97k disk syncs per year of backtest). After a crash, ~~a restored mark can lag by at most one change~~ restored marks can lag many price updates (anything since the last trade or position change). They're replaced by each symbol's next bar.
 
 ## Still open
 
 - **R2:** targets fill on a touch (optimistic), and risk is sized from the signal price, not the fill.
 - **R1:** an incomplete opening range is still traded.
 - **Holidays:** not modeled.
-- **Real-feed validation:** none yet. Run `paper` for a few weeks on the real IEX stream and check that `late_held_bars` stays at 0 before trusting any number.
+- **Real-feed validation:** none yet. Run `paper` for a few weeks on the real IEX stream and check that `late_held_bars` stays at 0 before trusting any number. Since `0735522`, late bars are classified by exposure during the missing minute, so 0 is meaningful; on its own it still doesn't prove the feed was complete.

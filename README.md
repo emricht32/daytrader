@@ -46,6 +46,18 @@ point has no later bar to exit on, so it is printed as UNRESOLVED (never sold at
 price), saved, and exits at its first bar when you restart. Each journal is stamped with its
 mode: a backtest refuses to write into the paper journal.
 
+Restart rules:
+
+* **One session per journal.** A second `paper` on the same journal is refused while the
+  first runs (OS file lock on `<journal>.lock`, released automatically if the process dies).
+* **No time travel.** The journal saves the last closed minute. After a restart, bars older
+  than that are rejected. If the first new bar is on a later day, positions get the missed
+  EOD exit at that bar. A day that was halted before a crash re-sends its exits.
+* **Same money.** `starting_cash` is stamped on first use. Changing it later is an error,
+  not a silent deposit; use a new `--journal` instead.
+* **Older journals** (no mode stamp, but with history) are refused until you claim them;
+  the error prints the one-line `sqlite3` command.
+
 Free-plan caveats:
 * The live stream is **IEX only**: bars are built from IEX trades (a small slice of total
   volume), so prices differ slightly from the consolidated tape and thin symbols can skip
@@ -89,10 +101,13 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
   market fills pay slippage, and a bar that touches both stop and target counts as a stop.
   Known exception: a take-profit fills when price merely touches the target.
 * **Order-independent minutes.** Bars are processed a whole minute at a time, decided at the
-  minute's end. A minute closes once every held symbol has reported (or 2 bar-minutes /
-  75 wall-clock seconds pass). A held symbol's bar arriving after that is journaled and
-  makes the run **INCOMPLETE**, as does any position still open at the end: the verdict
-  never says GO when the true P&L is unknown.
+  minute's end. A minute closes once every held symbol has reported (or 2 bar-minutes pass).
+  In `paper`, the wall clock is the authority: every bar already received is ingested
+  first, then minutes more than 75 s old are closed (with or without bars), and the EOD exit
+  is requested on time even if the feed is silent. A bar arriving after its minute closed,
+  for a symbol that was exposed **during that minute** (even if it's flat now), makes the
+  run **INCOMPLETE**, as does any position still open at the end: the verdict never says GO
+  when the true P&L is unknown.
 
 ## Risk defaults (`config.toml`)
 
