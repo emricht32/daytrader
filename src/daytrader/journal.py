@@ -151,9 +151,18 @@ class Journal:
                 ],
             )
             if closed_through is not None:
-                self._db.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('closed_through', ?)", (closed_through.isoformat(),)
-                )
+                self._put_resume_point(closed_through)
+
+    def save_resume_point(self, closed_through: datetime) -> None:
+        """Advance the resume point alone: every minute through it is over, and nothing the
+        journal holds changed (other than prices, which the next bar replaces)."""
+        with self._db:
+            self._put_resume_point(closed_through)
+
+    def _put_resume_point(self, closed_through: datetime) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('closed_through', ?)", (closed_through.isoformat(),)
+        )
 
     def resume_point(self) -> datetime | None:
         stored = self._meta("closed_through")

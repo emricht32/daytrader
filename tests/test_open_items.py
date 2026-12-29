@@ -1,6 +1,6 @@
 """Open items after the review rounds: R1, early closes, R2 (fills and sizing), resume point.
 
-Committed as strict xfail against the unfixed code; each marker comes off with its fix.
+Each was committed as a strict xfail against the unfixed code; every marker came off with its fix.
 Times ET, default settings unless stated.
 """
 
@@ -9,18 +9,19 @@ from datetime import date
 import pytest
 
 from daytrader.brokers import PaperBroker, PaperConfig
+from daytrader.config import Settings
 from daytrader.feeds import synthetic_bars
 from daytrader.feeds.alpaca import _regular_session
 from daytrader.journal import Journal
 from daytrader.models import AccountSnapshot, BracketOrder, Side, Signal
 from daytrader.risk import RiskManager
+from daytrader.runner import build_engine
 from daytrader.strategies import OpeningRangeBreakout
 
 from helpers import at, make_bar, minutes
 from test_recheck import engine_with
 from test_replays import AFTER_ENTRY, breakout
 
-xfail = pytest.mark.xfail(strict=True, reason="open item, not fixed yet")
 EARLY = date(2026, 11, 27)  # day after Thanksgiving: closes 13:00
 NO_SLIP = PaperConfig(starting_cash=10_000, slippage_bps=0)
 SIGNAL = Signal("TEST", Side.LONG, entry=101.5, stop=99.0, target=106.5)
@@ -149,7 +150,6 @@ def test_stop_loss_stays_within_the_risk_budget_when_the_entry_fills_worse_than_
 # -- Resume point: saved every minute in live mode -------------------------------------------
 
 
-@xfail
 def test_live_clock_saves_the_resume_point_every_minute():
     with Journal() as journal:
         engine = engine_with(journal)
@@ -157,3 +157,17 @@ def test_live_clock_saves_the_resume_point_every_minute():
             engine.on_bar(bar)
         engine.close_due(at("10:30"))  # minutes through 10:28 are over; nothing about the position changed
         assert journal.resume_point() == at("10:28")
+
+
+def test_restart_after_a_quiet_hour_rejects_a_replayed_bar_from_that_hour(tmp_path):
+    path = tmp_path / "paper.db"
+    with Journal(path) as journal:  # TEST held from 09:46, the live clock runs to 10:30, then a crash
+        engine = build_engine(Settings(), journal, resume=True)
+        for bar in breakout() + [AFTER_ENTRY]:
+            engine.on_bar(bar)
+        engine.close_due(at("10:30"))
+    with Journal(path) as journal:
+        resumed = build_engine(Settings(), journal, resume=True)
+        resumed.run([make_bar("10:15", 90, 91, 89, 90)])  # a stale 10:15 bar that gaps through the stop
+        assert resumed.trades == []  # not stopped out on a minute that was already over
+        assert resumed.late_held_bars == 1  # TEST was held at 10:15: the run is INCOMPLETE, not clean

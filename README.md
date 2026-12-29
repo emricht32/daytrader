@@ -50,7 +50,8 @@ Restart rules:
 
 * **One session per journal.** A second `paper` on the same journal is refused while the
   first runs (OS file lock on `<journal>.lock`, released automatically if the process dies).
-* **No time travel.** The journal saves the last closed minute. After a restart, bars older
+* **No time travel.** The journal saves the last closed minute, every minute in `paper`
+  (quiet ones too), so it trails the clock by about a minute. After a restart, bars older
   than that are rejected. If the first new bar is on a later day, positions get the missed
   EOD exit at that bar. A day that was halted before a crash re-sends its exits.
 * **Same money.** `starting_cash` is stamped on first use. Changing it later is an error,

@@ -62,6 +62,7 @@ class Engine:
         self._decided_at: datetime | None = None
         self._open: dict[datetime, dict[str, Bar]] = {}  # minute -> symbol -> bar
         self._closed_through: datetime | None = None
+        self._saved_through: datetime | None = None  # resume point last written to the journal
         self._resumed_day: date | None = None
         self._exposure = ExposureLog()
         self.trades: list[Trade] = []
@@ -72,6 +73,7 @@ class Engine:
         self._checkpointed = _position_key(broker.positions())  # restored positions are already saved
         if resume_from is not None:
             self._closed_through, self._decided_at = resume_from, resume_from + MINUTE
+            self._saved_through = resume_from
             self._resumed_day = trading_day(resume_from)
             for p in broker.positions():
                 self._exposure.record(p.opened_at, resume_from, [p.symbol])
@@ -95,14 +97,22 @@ class Engine:
     def close_due(self, now: datetime) -> None:
         """Live only: the wall clock is the authority on which minutes are over. Close every
         buffered minute that is overdue (end + grace), mark minutes with no bars at all as
-        closed too (a bar for them later is late), and request the EOD exit even if nothing
-        is buffered. Never invents a fill: requested exits fill on each symbol's next bar."""
+        closed too (a bar for them later is late), save the resume point, and request the EOD
+        exit even if nothing is buffered. Never invents a fill: requested exits fill on each
+        symbol's next bar.
+
+        Saving the resume point here, about once a second and only when it moved, keeps it
+        current through quiet stretches, so a restart rejects bars from minutes already over.
+        Backtests never call this (they never resume), so they skip the per-minute write."""
         due = (now - MINUTE - self._wall_grace).astimezone(ET).replace(second=0, microsecond=0)
         while self._open and min(self._open) <= due:
             self._close_minute(min(self._open))
         if self._closed_through is not None and due > self._closed_through:
             self._exposure.record(self._closed_through + MINUTE, due, self._broker.account().open_symbols)
             self._closed_through = due
+        if self._closed_through != self._saved_through:
+            self._journal.save_resume_point(self._closed_through)
+            self._saved_through = self._closed_through
         if self._day is None or not self._broker.account().open_symbols:
             return
         if trading_day(now) != self._day:
@@ -238,11 +248,12 @@ class Engine:
         # Checkpoint when trades closed or the position set / exit requests changed, with the
         # last closed minute as the resume point. Price-only changes don't trigger a write:
         # after a crash, saved marks can lag many price updates (the next bar replaces them).
+        # Live, close_due also advances the resume point on its own every minute.
         positions = self._broker.positions()
         key = _position_key(positions)
         if trades or force or key != self._checkpointed:
             self._journal.checkpoint(trades, positions, self._closed_through)
-            self._checkpointed = key
+            self._checkpointed, self._saved_through = key, self._closed_through
 
 
 def _position_key(positions: Iterable[Position]) -> tuple[tuple[str, str], ...]:

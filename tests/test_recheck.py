@@ -1,7 +1,7 @@
 """Every finding in HANDOFF_RECHECK.md as a regression test of the DESIRED behavior.
 
-Committed as strict xfail against the unfixed code; each marker is removed by the commit
-that fixes it. Times ET, default settings unless stated.
+Each was committed as a strict xfail against the unfixed code, and its marker was removed by
+the commit that fixed it. Times ET, default settings unless stated.
 """
 
 import json
@@ -24,8 +24,6 @@ from daytrader.strategies import OpeningRangeBreakout
 
 from helpers import MONDAY, at, make_bar, minutes
 from test_replays import AFTER_ENTRY, OTHER_1555, TEST_1555, breakout, replay
-
-xfail = pytest.mark.xfail(strict=True, reason="HANDOFF_RECHECK.md finding, not fixed yet")
 
 
 def engine_with(journal, **paper):
