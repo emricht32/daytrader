@@ -23,7 +23,6 @@ from daytrader.runner import build_engine, run_backtest
 from daytrader.strategies import OpeningRangeBreakout
 
 from helpers import MONDAY, at, make_bar, minutes
-from test_engine import stopped_out_day
 from test_replays import AFTER_ENTRY, OTHER_1555, TEST_1555, breakout, replay
 
 xfail = pytest.mark.xfail(strict=True, reason="HANDOFF_RECHECK.md finding, not fixed yet")
