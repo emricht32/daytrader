@@ -38,11 +38,13 @@ uv run daytrader -v paper --symbols FAKEPACA --feed test
 uv run daytrader paper --symbols AAPL,MSFT,NVDA,AMD,META
 ```
 
-Paper mode journals to `data/paper.db` and **resumes** from it on restart: paper equity,
-the PDT counter and today's trade count all carry over, so a restart can't reset your limits.
-Ctrl-C stops the session. A paper position still open at that point can't be exited (there is
-no later bar to fill on), so it is journaled and printed as UNRESOLVED instead of being sold at
-a made-up price. It is not carried over on restart yet (see HANDOFF_RESOLUTION.md, B4).
+Paper mode journals to `data/paper.db` and **resumes** from it on restart: closed P&L, open
+positions (with any pending exit and the entry fees already paid), the PDT counter, today's
+trade count, today's loss baseline and a kill-switch halt all carry over, so a restart can't
+reset your limits or lose exposure. Ctrl-C stops the session. A position still open at that
+point has no later bar to exit on, so it is printed as UNRESOLVED (never sold at a made-up
+price), saved, and exits at its first bar when you restart. Each journal is stamped with its
+mode: a backtest refuses to write into the paper journal.
 
 Free-plan caveats:
 * The live stream is **IEX only**: bars are built from IEX trades (a small slice of total
@@ -86,8 +88,11 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
 * **Paper fills lean pessimistic.** Entries and flatten exits fill at the next bar's open,
   market fills pay slippage, and a bar that touches both stop and target counts as a stop.
   Known exception: a take-profit fills when price merely touches the target.
-* **Order-independent minutes.** Bars are processed a whole minute at a time; duplicate or
-  out-of-order bars are ignored and journaled.
+* **Order-independent minutes.** Bars are processed a whole minute at a time, decided at the
+  minute's end. A minute closes once every held symbol has reported (or 2 bar-minutes /
+  75 wall-clock seconds pass). A held symbol's bar arriving after that is journaled and
+  makes the run **INCOMPLETE**, as does any position still open at the end: the verdict
+  never says GO when the true P&L is unknown.
 
 ## Risk defaults (`config.toml`)
 
@@ -97,8 +102,8 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
 | Max notional per position | 25% of equity |
 | Daily loss kill switch | −2% → stop for the day, market exits on the next bars |
 | Max open positions / trades per day | 2 / 4 |
-| Entry window | 09:35 – 15:44 ET |
-| Flatten everything | decided at the 15:55 ET bar's close, fills at the next bar |
+| Entry window | decided 09:35:00 – 15:44:59 ET, must fill within 2 min (`entry_ttl_minutes`) or it's canceled |
+| Flatten everything | decided at 15:55:00 ET (end of the 15:54 bar), fills on the 15:55 bar |
 | Shorting | off |
 | PDT guard | max 3 day trades / 5 business days when equity < $25k |
 | Excluded symbols | `WMT` (symbols the bot must never trade) |
@@ -110,8 +115,7 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 * Market holidays are not modeled (PDT window counts weekdays).
 * Cash-account settlement (T+1) is not modeled; use a margin account or keep size small.
 * Intrabar order of high/low is unknown; the stop-first assumption is deliberate.
-* Restarting mid-day resets the daily-loss baseline to the equity at restart, and a halt
-  does not survive a restart (HANDOFF_RESOLUTION.md, B4: deferred).
+* Pending (unfilled) entries are not persisted: a crash drops them, which is the safe side.
 * Starting the paper session after 09:45 ET means no ORB trades that day (no opening range).
 
 ## Roadmap
