@@ -8,6 +8,8 @@ from datetime import datetime
 
 from daytrader.models import AccountSnapshot, Bar, BracketOrder, Position, Side, Trade, check
 
+TICK = 0.01  # US stocks priced >= $1
+
 
 @dataclass(frozen=True, slots=True)
 class PaperConfig:
@@ -30,9 +32,10 @@ class PaperBroker:
     - Flatten requests are market exits that fill at that symbol's NEXT bar's open, never
       at a remembered (possibly stale) price. No next bar = still open (unresolved).
     - Market fills (entry, stop, flatten) pay slippage. Take-profit limits don't.
+    - Resting limits (take-profit, an entry limit below the open) fill only when price
+      trades THROUGH them by a tick: a print exactly at your price may not include you.
     - If one bar touches both stop and target, the stop wins.
     - Gaps through a level fill at the open, not at the level.
-    Known optimism: a target fills on a touch (see HANDOFF_RESPONSE.md, R2).
 
     ``positions`` restores open positions after a restart. Their entry commission must
     already be deducted from ``config.starting_cash`` (it was paid when they opened).
@@ -168,10 +171,15 @@ def _exit_hit(position: Position, bar: Bar) -> tuple[float, str, bool] | None:
     favorable = bar.high if sign > 0 else bar.low
     if (bar.open - position.stop) * sign <= 0:
         return bar.open, "stop_gap", True
-    if (bar.open - position.target) * sign >= 0:
+    if _through(bar.open, position.target, sign):
         return bar.open, "target_gap", False
     if (adverse - position.stop) * sign <= 0:
         return position.stop, "stop", True
-    if (favorable - position.target) * sign >= 0:
+    if _through(favorable, position.target, sign):
         return position.target, "target", False
     return None
+
+
+def _through(price: float, level: float, sign: int) -> bool:
+    """``price`` is at least one tick beyond ``level`` in direction ``sign``."""
+    return (price - level) * sign >= TICK - 1e-9

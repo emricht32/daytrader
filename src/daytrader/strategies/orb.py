@@ -29,11 +29,13 @@ class _DayState:
     day: date
     high: float = -math.inf
     low: float = math.inf
+    bars: int = 0  # bars seen inside the opening range
     done: bool = False
 
 
 class OpeningRangeBreakout:
-    """One signal per symbol per day. Stop is the opposite side of the range."""
+    """One signal per symbol per day. Stop is the opposite side of the range. A range with
+    any minute missing (late start, data gap) is not traded that day."""
 
     def __init__(self, config: OrbConfig = OrbConfig()) -> None:
         self._config = config
@@ -47,6 +49,7 @@ class OpeningRangeBreakout:
         if minute < self._config.range_minutes:
             state.high = max(state.high, bar.high)
             state.low = min(state.low, bar.low)
+            state.bars += 1
             return None
         if not self._range_ok(state):
             state.done = True
@@ -74,8 +77,8 @@ class OpeningRangeBreakout:
         return state
 
     def _range_ok(self, state: _DayState) -> bool:
-        if not math.isfinite(state.low) or state.low <= 0:
-            return False  # never saw the opening range (data started late)
+        if state.bars < self._config.range_minutes or state.low <= 0:
+            return False  # a missing range minute may have held the real high or low
         width_pct = (state.high - state.low) / state.low * 100
         return self._config.min_range_pct <= width_pct <= self._config.max_range_pct
 

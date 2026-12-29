@@ -30,7 +30,6 @@ FLAT = AccountSnapshot(equity=25_000, open_symbols=frozenset())
 # -- R1: an incomplete opening range is not traded -------------------------------------
 
 
-@xfail
 def test_opening_range_with_a_missing_minute_is_not_traded():
     orb = OpeningRangeBreakout()
     gappy = [make_bar(m, 100, 101, 99, 100) for m in minutes("09:30", "09:45") if m != "09:37"]
@@ -94,7 +93,6 @@ def filled_long(target: float = 102.0) -> PaperBroker:
     return broker
 
 
-@xfail
 def test_target_touch_does_not_fill():
     broker = filled_long()
     broker.process_bar(make_bar("10:01", 100.2, 102.0, 100.1, 101.9))  # high == target
