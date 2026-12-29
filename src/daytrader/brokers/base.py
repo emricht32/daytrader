@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from daytrader.models import AccountSnapshot, Bar, BracketOrder, Trade
+from daytrader.models import AccountSnapshot, Bar, BracketOrder, Position, Trade
 
 
 class Broker(Protocol):
     def account(self) -> AccountSnapshot: ...
+
+    def positions(self) -> list[Position]:
+        """Open positions, with marks and any exit already requested."""
+        ...
 
     def submit_bracket(self, order: BracketOrder) -> str:
         """Place entry + stop + target. Stop/target must live at the broker so they
@@ -23,6 +27,11 @@ class Broker(Protocol):
 
     def drain_closed_trades(self) -> list[Trade]:
         """Round trips closed since the last call."""
+        ...
+
+    def drain_canceled_entries(self) -> list[tuple[BracketOrder, str]]:
+        """(order, reason) for entries canceled unfilled since the last call: expired, or
+        canceled by flatten_all."""
         ...
 
 

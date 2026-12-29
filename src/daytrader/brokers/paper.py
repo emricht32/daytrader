@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from daytrader.models import AccountSnapshot, Bar, BracketOrder, Position, Side, Trade, check
@@ -24,36 +25,38 @@ class PaperBroker:
     """Simulates a broker that holds bracket orders on its side.
 
     The fill model aims to be pessimistic, because optimistic backtests lose real money:
-    - Entries fill at the NEXT bar's open (you can't trade the close you just saw).
+    - Entries fill at the NEXT bar's open (you can't trade the close you just saw), and
+      only on a bar starting before the order's ``expires_at``; otherwise it's canceled.
     - Flatten requests are market exits that fill at that symbol's NEXT bar's open, never
       at a remembered (possibly stale) price. No next bar = still open (unresolved).
     - Market fills (entry, stop, flatten) pay slippage. Take-profit limits don't.
     - If one bar touches both stop and target, the stop wins.
     - Gaps through a level fill at the open, not at the level.
     Known optimism: a target fills on a touch (see HANDOFF_RESPONSE.md, R2).
+
+    ``positions`` restores open positions after a restart. Their entry commission must
+    already be deducted from ``config.starting_cash`` (it was paid when they opened).
     """
 
-    def __init__(self, config: PaperConfig = PaperConfig()) -> None:
+    def __init__(self, config: PaperConfig = PaperConfig(), positions: Iterable[Position] = ()) -> None:
         self._config = config
         self._realized = config.starting_cash
-        self._positions: dict[str, Position] = {}
+        self._positions: dict[str, Position] = {p.symbol: p for p in positions}
         self._pending: dict[str, BracketOrder] = {}
-        self._exits: dict[str, str] = {}  # symbol -> reason, market exit awaiting the next bar
-        self._last_bar: dict[str, Bar] = {}
         self._closed: list[Trade] = []
+        self._canceled: list[tuple[BracketOrder, str]] = []
         self._order_seq = 0
 
     # -- Broker protocol ---------------------------------------------------
 
     def account(self) -> AccountSnapshot:
-        unrealized = sum(
-            (self._last_bar[p.symbol].close - p.entry_price) * p.qty * p.side.sign
-            for p in self._positions.values()
-        )
         return AccountSnapshot(
-            equity=self._realized + unrealized,
+            equity=self._realized + sum(p.unrealized for p in self._positions.values()),
             open_symbols=frozenset(self._positions) | frozenset(self._pending),
         )
+
+    def positions(self) -> list[Position]:
+        return list(self._positions.values())
 
     def submit_bracket(self, order: BracketOrder) -> str:
         if order.qty < 1:
@@ -66,30 +69,42 @@ class PaperBroker:
 
     def flatten_all(self, reason: str) -> int:
         canceled = len(self._pending)
+        self._canceled += [(order, reason) for order in self._pending.values()]
         self._pending.clear()
-        requested = [symbol for symbol in self._positions if symbol not in self._exits]
-        for symbol in requested:
-            self._exits[symbol] = reason
+        requested = [p for p in self._positions.values() if p.exit_requested is None]
+        for position in requested:  # first reason wins: the audit trail keeps WHY it was asked
+            self._positions[position.symbol] = replace(position, exit_requested=reason)
         return canceled + len(requested)
 
     def drain_closed_trades(self) -> list[Trade]:
         closed, self._closed = self._closed, []
         return closed
 
+    def drain_canceled_entries(self) -> list[tuple[BracketOrder, str]]:
+        canceled, self._canceled = self._canceled, []
+        return canceled
+
     # -- BarDriven ---------------------------------------------------------
 
     def process_bar(self, bar: Bar) -> None:
         order = self._pending.pop(bar.symbol, None)
         if order is not None:
-            self._open(order, bar)
+            if order.expires_at is not None and bar.ts >= order.expires_at:
+                self._canceled.append((order, "expired"))
+            else:
+                self._open(order, bar)
         position = self._positions.get(bar.symbol)
-        if position is not None:
-            exit_reason = self._exits.pop(bar.symbol, None)
-            hit = (bar.open, exit_reason, True) if exit_reason else _exit_hit(position, bar)
-            if hit is not None:
-                price, reason, market = hit
-                self._close(position, price, bar.ts, reason, market=market)
-        self._last_bar[bar.symbol] = bar
+        if position is None:
+            return
+        if position.exit_requested:
+            hit = (bar.open, position.exit_requested, True)
+        else:
+            hit = _exit_hit(position, bar)
+        if hit is None:
+            self._positions[bar.symbol] = replace(position, mark=bar.close)
+        else:
+            price, reason, market = hit
+            self._close(position, price, bar.ts, reason, market=market)
 
     # -- internals ---------------------------------------------------------
 
@@ -105,6 +120,7 @@ class PaperBroker:
             stop=order.stop,
             target=order.target,
             opened_at=bar.ts,
+            mark=bar.close,
             entry_commission=commission,
         )
 

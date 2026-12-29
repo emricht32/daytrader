@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from datetime import timedelta
 
 import pytest
 
@@ -28,6 +29,42 @@ def test_run_live_trades_and_flattens_on_shutdown():
         engine = build_engine(Settings(), journal)
         asyncio.run(run_live(engine, ListFeed(bars)))
         assert [t.exit_reason for t in engine.trades] == ["stop"]
+
+
+class SilentAfterBars:
+    """Delivers bars, then goes silent for a while, recording what the journal saw."""
+
+    def __init__(self, bars, journal):
+        self._bars, self._journal = bars, journal
+        self.decisions_during_silence = None
+
+    async def bars(self):
+        for bar in self._bars:
+            yield bar
+        await asyncio.sleep(0.2)
+        self.decisions_during_silence = len(self._journal._db.execute("SELECT * FROM decisions").fetchall())
+
+
+def test_run_live_closes_the_last_minute_during_feed_silence():
+    with Journal() as journal:
+        engine = build_engine(Settings(), journal)
+        feed = SilentAfterBars(stopped_out_day()[:16], journal)  # ends with the 09:45 breakout
+        clock = lambda: stopped_out_day()[16].ts + timedelta(seconds=20)  # 09:46:20, past 09:45 + 75 s
+        asyncio.run(run_live(engine, feed, clock=clock, tick_seconds=0.02))
+        assert feed.decisions_during_silence == 1  # decided by the clock, before the feed ended
+
+
+def test_run_live_surfaces_feed_errors_and_still_finishes():
+    class Broken:
+        async def bars(self):
+            yield stopped_out_day()[0]
+            raise RuntimeError("auth failed")
+
+    with Journal() as journal:
+        engine = build_engine(Settings(), journal)
+        with pytest.raises(RuntimeError, match="auth failed"):
+            asyncio.run(run_live(engine, Broken(), tick_seconds=0.02))
+        assert engine._open == {}  # finish() still ran
 
 
 def test_resume_restores_equity_and_entry_history(tmp_path):

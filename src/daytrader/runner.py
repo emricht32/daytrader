@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -56,18 +58,46 @@ def run_backtest(settings: Settings, bars: Iterable[Bar], journal_path: str | Pa
     )
 
 
-async def run_live(engine: Engine, feed: LiveFeed) -> None:
+async def run_live(
+    engine: Engine,
+    feed: LiveFeed,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    tick_seconds: float = 1.0,
+) -> None:
     """Feed live bars into the engine until cancelled (Ctrl-C) or the feed ends.
 
-    Live-mode assumption: a minute is complete when the first bar of a later minute arrives
-    (or at shutdown), so engine decisions lag the market by up to a minute. Fills are
-    simulated from bar data, so paper results match a backtest of the same bars. A symbol
-    that never reports keeps its last mark, its stops/targets don't trigger, and any exit
-    stays pending; at shutdown it is journaled as unresolved.
+    Every ``tick_seconds`` (bars or not) the engine closes minutes the wall clock says are
+    overdue (minute end + grace), so decisions lag the market by at most ~75 s even if the
+    feed goes silent. Fills are simulated from bar data only; a symbol with no bar gets no
+    fill. A held symbol's bar arriving after its minute closed makes the run INCOMPLETE.
     """
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def pump() -> None:
+        try:
+            async for bar in feed.bars():
+                await queue.put(bar)
+        finally:
+            queue.put_nowait(_END)
+
+    pump_task = asyncio.create_task(pump())
     try:
-        async for bar in feed.bars():
-            log.debug("bar %s %s o=%.2f h=%.2f l=%.2f c=%.2f", bar.symbol, bar.ts.strftime("%H:%M"), bar.open, bar.high, bar.low, bar.close)
-            engine.on_bar(bar)
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), tick_seconds)
+            except TimeoutError:
+                item = None
+            if item is _END:
+                break
+            if item is not None:
+                log.debug("bar %s %s o=%.2f h=%.2f l=%.2f c=%.2f", item.symbol, item.ts.strftime("%H:%M"), item.open, item.high, item.low, item.close)
+                engine.on_bar(item)
+            engine.close_due(clock())
+        await pump_task  # re-raise a feed error (auth failure, ...) instead of hiding it
     finally:
+        pump_task.cancel()
         engine.finish("shutdown")
+
+
+_END = object()  # end-of-feed sentinel

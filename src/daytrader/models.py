@@ -73,7 +73,8 @@ class Signal:
 
 @dataclass(frozen=True, slots=True)
 class BracketOrder:
-    """Market entry plus a protective stop and a take-profit limit (one-cancels-other)."""
+    """Market entry plus a protective stop and a take-profit limit (one-cancels-other).
+    The entry may only fill on a bar starting before ``expires_at`` (None: no expiry)."""
 
     symbol: str
     side: Side
@@ -81,10 +82,15 @@ class BracketOrder:
     stop: float
     target: float
     reason: str = ""
+    placed_at: datetime | None = None
+    expires_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Position:
+    """An open position as a broker reports it: what you hold, its latest mark, and the
+    reason for a market exit already requested but not yet filled (if any)."""
+
     symbol: str
     side: Side
     qty: int
@@ -92,7 +98,13 @@ class Position:
     stop: float
     target: float
     opened_at: datetime
+    mark: float
     entry_commission: float = 0.0
+    exit_requested: str | None = None
+
+    @property
+    def unrealized(self) -> float:
+        return (self.mark - self.entry_price) * self.qty * self.side.sign
 
 
 @dataclass(frozen=True, slots=True)

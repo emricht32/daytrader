@@ -9,9 +9,9 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
-from daytrader.market import ET, business_days_back, minutes_since_open, minutes_until_close
+from daytrader.market import CLOSE, ET, business_days_back, minutes_since_open, minutes_until_close, trading_day
 from daytrader.models import AccountSnapshot, Side, Signal, check
 
 
@@ -24,6 +24,7 @@ class RiskConfig:
     max_trades_per_day: int = 4
     no_entry_first_minutes: int = 5
     no_entry_last_minutes: int = 15
+    entry_ttl_minutes: int = 2  # an approved entry must fill on a bar starting this soon, or it's canceled
     flatten_at: time = time(15, 55)
     allow_short: bool = False
     enforce_pdt: bool = True
@@ -39,6 +40,7 @@ class RiskConfig:
         check("max_trades_per_day", self.max_trades_per_day, self.max_trades_per_day >= 1, ">= 1")
         check("no_entry_first_minutes", self.no_entry_first_minutes, self.no_entry_first_minutes >= 0, ">= 0")
         check("no_entry_last_minutes", self.no_entry_last_minutes, self.no_entry_last_minutes >= 0, ">= 0")
+        check("entry_ttl_minutes", self.entry_ttl_minutes, self.entry_ttl_minutes >= 1, ">= 1")
         check("pdt_equity_threshold", self.pdt_equity_threshold, self.pdt_equity_threshold >= 0, ">= 0")
         check("pdt_max_day_trades", self.pdt_max_day_trades, self.pdt_max_day_trades >= 0, ">= 0")
 
@@ -118,6 +120,23 @@ class RiskManager:
 
     def record_entry(self, day: date) -> None:
         self._entry_days.append(day)
+
+    def release_entry(self, day: date) -> None:
+        """An approved entry was canceled unfilled: it no longer counts against any limit."""
+        if day in self._entry_days:
+            self._entry_days.remove(day)
+
+    def entry_expiry(self, decided_at: datetime) -> datetime:
+        """The entry approved at ``decided_at`` may only fill on a bar starting BEFORE this:
+        the end of the entry window, and never more than ``entry_ttl_minutes`` after the
+        decision (a morning signal must not fill on a bar hours later)."""
+        c = self._config
+        day = trading_day(decided_at)
+        window_end = min(
+            datetime.combine(day, CLOSE, ET) - timedelta(minutes=c.no_entry_last_minutes),
+            datetime.combine(day, c.flatten_at, ET),
+        )
+        return min(window_end, decided_at + timedelta(minutes=c.entry_ttl_minutes))
 
     def _in_entry_window(self, now: datetime) -> bool:
         c = self._config

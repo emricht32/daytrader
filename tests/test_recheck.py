@@ -39,7 +39,6 @@ OTHER_1556 = make_bar("15:56", 100, 100, 100, 100, symbol="OTHER")
 TEST_1556 = make_bar("15:56", 101.5, 101.5, 101.5, 101.5)  # recovery
 
 
-@xfail
 def test_late_held_bar_inside_the_lateness_window_matches_the_sorted_replay():
     arrival = breakout() + [AFTER_ENTRY, OTHER_1555, OTHER_1556, TEST_1555, TEST_1556]
     sorted_like_csv = sorted(arrival, key=lambda bar: (bar.ts, bar.symbol))
@@ -48,7 +47,6 @@ def test_late_held_bar_inside_the_lateness_window_matches_the_sorted_replay():
     assert (trade.exit_reason, round(trade.pnl, 2), halted) == ("stop_gap", -576.91, True)
 
 
-@xfail
 def test_held_bar_after_the_deadline_makes_the_run_incomplete_not_clean():
     other = [make_bar(m, 100, 100, 100, 100, symbol="OTHER") for m in minutes("15:55", "15:59")]
     with Journal() as journal:
@@ -58,7 +56,6 @@ def test_held_bar_after_the_deadline_makes_the_run_incomplete_not_clean():
         assert any(kind == "late_held_bar" for _, kind, _ in journal.events())
 
 
-@xfail
 def test_wall_clock_closes_a_minute_during_feed_silence():
     with Journal() as journal:
         engine = engine_with(journal)
@@ -90,7 +87,6 @@ def day_with_breakout_at(hhmm):
     return bars + [make_bar(m, 101.5, 101.6, 101.4, 101.5) for m in minutes(after, "16:00")]
 
 
-@xfail
 def test_signal_decided_at_1545_is_outside_the_entry_window():
     trades, _, _ = replay(day_with_breakout_at("15:44"))
     assert trades == []
@@ -101,7 +97,6 @@ def test_signal_decided_at_1544_still_enters_at_the_1544_open():  # boundary gua
     assert trade.opened_at == at("15:44")
 
 
-@xfail
 def test_morning_entry_whose_next_bar_is_at_flatten_time_expires_unfilled():
     with Journal() as journal:
         engine = engine_with(journal)
@@ -222,7 +217,6 @@ def test_backtest_refuses_a_paper_journal(tmp_path):
         run_backtest(Settings(), [], path)
 
 
-@xfail
 def test_unresolved_event_keeps_the_original_exit_reason():
     with Journal() as journal:
         engine = engine_with(journal)
