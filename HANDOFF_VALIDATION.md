@@ -83,6 +83,21 @@ uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid r
 - This is the first run of `fetch` (Alpaca REST history) against the real service. It
   produced a CSV the backtester loaded cleanly. The live WebSocket stream is still unvalidated.
 
+**Diagnostics on the same bars** (run by the author from the owner's CSV, code at `136e8cb`;
+the CSV is real Alpaca data and is not in the repo):
+
+| Run | OOS trades | P&L | PF | Expectancy |
+|---|---|---|---|---|
+| Defaults (the owner's run, reproduced to the cent) | 316 | −$2,444.27 | 0.75 | −$7.74 |
+| `enforce_pdt = false` | 603 | −$3,436.10 | 0.81 | −$5.70 |
+| `enforce_pdt = false`, `slippage_bps = 0` | 597 | −$2,798.61 | 0.83 | −$4.69 |
+
+- Costs add about $1 per trade, so the losses don't come from costs: the strategy loses before them.
+- **Best case:** each of the 9 settings over the whole period, picked with hindsight, zero costs, no PDT.
+  Long-only (the default), every setting loses (PF 0.91–0.97). With `allow_short = true`, the 5-minute range
+  reaches PF 1.06–1.10, which is about +0.02 R per trade over ~1,100 trades. That's within noise for a
+  best-of-18 hindsight pick. Shorts improved all 9 settings.
+
 ## 4. Claims to verify (numbered so you can cite them)
 
 1. **Calendar:** `is_trading_day` and `session_close` match NYSE for 2025–2026, including Good
@@ -161,9 +176,12 @@ uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid r
   12 per 20-day test span. That's why 10 of 18 real test spans show n=12. A synthetic check
   (250 days, seed 11, 20-day spans) shows that losing spans lose about two thirds of their
   trades: 12 vs 34 and 13 vs 36 trades with PDT on vs off (31–32 PDT rejections), while
-  profitable spans barely change (36 vs 37). The cut is **biased**: it removes trades from
-  losing stretches, so the reported edge is *flattered*, and the sample is about half its
-  possible size. The guard itself is correct for a margin account under $25k. Questions:
+  profitable spans barely change (36 vs 37). So the cut lands on losing stretches, and the
+  sample is about half its possible size. **The bias does not run one way** on the real bars
+  (3a): with PDT off the total loss is *bigger* (−$3,436 vs −$2,444) but PF and expectancy
+  are slightly *better* (0.81 vs 0.75), partly because the training picks change too. An
+  earlier version of this doc said PDT "flatters" the result; that was only true of total
+  P&L. The guard itself is correct for a margin account under $25k. Questions:
   should evaluation runs (`walkforward`, `backtest`) default to `enforce_pdt = false`, or
   warn when PDT rejections are a large share? Should `starting_cash` default above the
   threshold? The owner's real account size is not stated.
