@@ -17,7 +17,7 @@ from daytrader.engine import Engine
 from daytrader.feeds.alpaca import AlpacaError, parse_stream_message
 from daytrader.journal import Journal
 from daytrader.metrics import format_report, summarize, verdict
-from daytrader.models import Side, Trade
+from daytrader.models import Side, Signal, Trade
 from daytrader.risk import RiskConfig, RiskManager
 from daytrader.runner import build_engine, run_backtest
 from daytrader.strategies import OpeningRangeBreakout
@@ -151,12 +151,15 @@ def test_restart_after_a_halt_stays_halted(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path) as journal:
         first = build_engine(Settings(), journal, resume=True)
-        first.run(breakout() + [AFTER_ENTRY, TEST_1555])
+        first.run(breakout() + [AFTER_ENTRY, make_bar("09:47", 90, 91, 89, 90)])  # gap -> halt at 09:47
         assert first._risk.halted
     with Journal(path) as journal:
         again = build_engine(Settings(), journal, resume=True)
-        again.run(stopped_out_day())  # same day: ORB fires again at 09:45
-        assert again.trades == [] and again.rejections["halted: daily loss limit"] == 1
+        again.run([make_bar("09:48", 100, 100, 100, 100)])  # same day, after the saved state
+        assert again._risk.halted
+        signal = Signal("OTHER", Side.LONG, entry=50, stop=49, target=52)
+        decision = again._risk.evaluate(signal, again._broker.account(), at("09:49"))
+        assert not decision.approved and decision.reason.startswith("halted")
 
 
 def test_unresolved_position_and_its_paid_fees_survive_a_restart(tmp_path):

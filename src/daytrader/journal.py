@@ -84,8 +84,9 @@ class Journal:
     def close(self) -> None:
         self._db.close()
 
-    def checkpoint(self, trades: Iterable[Trade], positions: Iterable[Position]) -> None:
-        """Record newly closed trades AND replace the open-position snapshot, atomically."""
+    def checkpoint(self, trades: Iterable[Trade], positions: Iterable[Position], closed_through: datetime | None) -> None:
+        """Record newly closed trades, replace the open-position snapshot and the resume
+        point (last closed minute the state reflects), atomically."""
         with self._db:
             self._db.executemany(
                 "INSERT INTO trades (symbol, side, qty, entry_price, exit_price, stop, opened_at,"
@@ -111,6 +112,14 @@ class Journal:
                     for p in positions
                 ],
             )
+            if closed_through is not None:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('closed_through', ?)", (closed_through.isoformat(),)
+                )
+
+    def resume_point(self) -> datetime | None:
+        row = self._db.execute("SELECT value FROM meta WHERE key = 'closed_through'").fetchone()
+        return datetime.fromisoformat(row[0]) if row else None
 
     def save_session(self, day: date, start_equity: float, halted: bool) -> None:
         self._write(

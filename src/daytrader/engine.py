@@ -27,8 +27,9 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 
 from daytrader.brokers.base import BarDriven, Broker
+from daytrader.exposure import ExposureLog, Late
 from daytrader.journal import Journal
-from daytrader.market import trading_day
+from daytrader.market import ET, trading_day
 from daytrader.models import Bar, BracketOrder, Position, Side, Signal, Trade
 from daytrader.risk import Decision, RiskManager
 from daytrader.strategies.base import Strategy
@@ -47,7 +48,10 @@ class Engine:
         *,
         lateness_minutes: int = 2,
         wall_grace: timedelta = timedelta(seconds=15),
+        resume_from: datetime | None = None,
     ) -> None:
+        """``resume_from``: the last minute the journaled state reflects. Older bars are
+        rejected, and a first bar on a later day enforces the missed EOD flatten."""
         self._strategy = strategy
         self._risk = risk
         self._broker = broker
@@ -58,12 +62,19 @@ class Engine:
         self._decided_at: datetime | None = None
         self._open: dict[datetime, dict[str, Bar]] = {}  # minute -> symbol -> bar
         self._closed_through: datetime | None = None
+        self._resumed_day: date | None = None
+        self._exposure = ExposureLog()
         self.trades: list[Trade] = []
         self.rejections: Counter[str] = Counter()
         self.ignored_bars = 0
-        self.late_held_bars = 0  # ignored late bars of held symbols: outcome unknowable
+        self.late_held_bars = 0  # ignored late bars of symbols exposed that minute: outcome unknowable
         self.unresolved: list[str] = []  # symbols still open when the run ended
         self._checkpointed = _position_key(broker.positions())  # restored positions are already saved
+        if resume_from is not None:
+            self._closed_through, self._decided_at = resume_from, resume_from + MINUTE
+            self._resumed_day = trading_day(resume_from)
+            for p in broker.positions():
+                self._exposure.record(p.opened_at, resume_from, [p.symbol])
 
     def run(self, bars: Iterable[Bar]) -> None:
         for bar in bars:
@@ -72,21 +83,32 @@ class Engine:
 
     def on_bar(self, bar: Bar) -> None:
         if self._closed_through is not None and bar.ts <= self._closed_through:
-            self._ignore(bar, f"minute {bar.ts:%H:%M} already closed", late=True)
+            self._ignore_late(bar)
             return
         minute = self._open.setdefault(bar.ts, {})
         if bar.symbol in minute:
-            self._ignore(bar, "duplicate in open minute", late=False)
+            self._record_ignored(bar, "duplicate in open minute")
             return
         minute[bar.symbol] = bar
         self._close_ready()
 
     def close_due(self, now: datetime) -> None:
-        """Live only: close every open minute whose bars are overdue by the wall clock, so
-        feed silence can't stall decisions. Closing never invents a fill: a symbol with no
-        bar simply has no fill that minute."""
-        while self._open and now >= min(self._open) + MINUTE + self._wall_grace:
+        """Live only: the wall clock is the authority on which minutes are over. Close every
+        buffered minute that is overdue (end + grace), mark minutes with no bars at all as
+        closed too (a bar for them later is late), and request the EOD exit even if nothing
+        is buffered. Never invents a fill: requested exits fill on each symbol's next bar."""
+        due = (now - MINUTE - self._wall_grace).astimezone(ET).replace(second=0, microsecond=0)
+        while self._open and min(self._open) <= due:
             self._close_minute(min(self._open))
+        if self._closed_through is not None and due > self._closed_through:
+            self._exposure.record(self._closed_through + MINUTE, due, self._broker.account().open_symbols)
+            self._closed_through = due
+        if self._day is None or not self._broker.account().open_symbols:
+            return
+        if trading_day(now) != self._day:
+            self._flatten("missed_eod", at=now)
+        elif self._risk.should_flatten(now):
+            self._flatten("eod", at=now)
 
     def finish(self, reason: str) -> None:
         """Call when the bar source ends or the bot shuts down. Positions that get no later
@@ -120,9 +142,13 @@ class Engine:
         self._closed_through = minute
         self._decided_at = minute + MINUTE
         self._roll_day(minute)
+        self._exposure.record(minute, minute, self._broker.account().open_symbols, bars)
+        if self._risk.halted:  # idempotent; after a crash between halt and flatten, this sends the exits
+            self._flatten("halted")
         if isinstance(self._broker, BarDriven):
             for bar in bars:
                 self._broker.process_bar(bar)
+        self._broker.cancel_expired(self._decided_at)  # no later bar can fill them: free the slot now
         self._collect()
 
         equity = self._broker.account().equity
@@ -140,14 +166,20 @@ class Engine:
             if signal is not None:
                 self._handle(signal)
 
-    def _ignore(self, bar: Bar, why: str, *, late: bool) -> None:
+    def _ignore_late(self, bar: Bar) -> None:
+        kind = self._exposure.classify(bar)
+        if kind is not Late.EXPOSED:
+            self._record_ignored(bar, f"minute {bar.ts:%H:%M} already closed; {kind.value}")
+            return
+        self.ignored_bars += 1
+        self.late_held_bars += 1
+        detail = f"{bar.symbol} {bar.ts.isoformat()}: arrived after its minute closed; {kind.value}"
+        log.warning("LATE bar %s: risk outcome of that minute is unknowable", detail)
+        self._journal.record_event(bar.ts, "late_held_bar", detail)
+
+    def _record_ignored(self, bar: Bar, why: str) -> None:
         self.ignored_bars += 1
         detail = f"{bar.symbol} {bar.ts.isoformat()}: {why}"
-        if late and bar.symbol in self._broker.account().open_symbols:
-            self.late_held_bars += 1
-            log.warning("LATE bar for held %s: risk outcome of that minute is unknowable", detail)
-            self._journal.record_event(bar.ts, "late_held_bar", detail)
-            return
         log.warning("IGNORED bar %s", detail)
         self._journal.record_event(bar.ts, "ignored_bar", detail)
 
@@ -175,16 +207,18 @@ class Engine:
         day = trading_day(minute)
         if day == self._day:
             return
-        if self._day is not None:
-            self._flatten("missed_eod")  # safety net: exits fill at today's first bars, never backdated
+        last_day = self._day or self._resumed_day
+        if last_day is not None and last_day != day:
+            self._flatten("missed_eod")  # safety net (also after a crash): exits fill at today's first bars
         self._day = day
+        self._exposure.forget_before(minute - timedelta(days=1))
         self._risk.start_day(day, self._broker.account().equity)
         self._journal.save_session(day, self._risk.day_start_equity, self._risk.halted)
 
-    def _flatten(self, reason: str) -> None:
+    def _flatten(self, reason: str, *, at: datetime | None = None) -> None:
         if self._broker.flatten_all(reason):
             log.info("FLATTEN requested (%s): market exits fill on each symbol's next bar", reason)
-            self._journal.record_event(self._decided_at, "flatten", reason)
+            self._journal.record_event(at or self._decided_at, "flatten", reason)
         self._collect()
 
     def _collect(self, *, force: bool = False) -> None:
@@ -200,12 +234,13 @@ class Engine:
                 trade.exit_reason, trade.pnl, trade.r_multiple,
             )
             self.trades.append(trade)
-        # Checkpoint when trades closed or the position set / exit requests changed. Marks
-        # alone don't trigger a write: after a crash, a mark is at worst one change stale.
+        # Checkpoint when trades closed or the position set / exit requests changed, with the
+        # last closed minute as the resume point. Price-only changes don't trigger a write:
+        # after a crash, saved marks can lag many price updates (the next bar replaces them).
         positions = self._broker.positions()
         key = _position_key(positions)
         if trades or force or key != self._checkpointed:
-            self._journal.checkpoint(trades, positions)
+            self._journal.checkpoint(trades, positions, self._closed_through)
             self._checkpointed = key
 
 

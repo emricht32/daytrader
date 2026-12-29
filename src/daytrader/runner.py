@@ -40,16 +40,19 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
     lose exposure: closed P&L, open positions (with their pending exits and the entry fees
     already paid), executed-entry history (PDT, trades per day) and the latest day's
     baseline and halt state."""
-    paper, risk, positions = settings.paper, RiskManager(settings.risk), []
+    paper, risk, positions, resume_from = settings.paper, RiskManager(settings.risk), [], None
     if resume:
         positions = journal.open_positions()
+        resume_from = journal.resume_point()
         paid_entry_fees = sum(p.entry_commission for p in positions)
         paper = replace(paper, starting_cash=paper.starting_cash + journal.realized_pnl() - paid_entry_fees)
         risk.restore_entries(journal.entry_days())
         if (session := journal.last_session()) is not None:
             risk.restore_session(*session)
         log.info("resumed from journal: cash %.2f, %d open position(s)", paper.starting_cash, len(positions))
-    return Engine(OpeningRangeBreakout(settings.orb), risk, PaperBroker(paper, positions), journal)
+    return Engine(
+        OpeningRangeBreakout(settings.orb), risk, PaperBroker(paper, positions), journal, resume_from=resume_from
+    )
 
 
 def run_backtest(settings: Settings, bars: Iterable[Bar], journal_path: str | Path = MEMORY) -> BacktestResult:
@@ -76,10 +79,11 @@ async def run_live(
 ) -> None:
     """Feed live bars into the engine until cancelled (Ctrl-C) or the feed ends.
 
-    Every ``tick_seconds`` (bars or not) the engine closes minutes the wall clock says are
-    overdue (minute end + grace), so decisions lag the market by at most ~75 s even if the
-    feed goes silent. Fills are simulated from bar data only; a symbol with no bar gets no
-    fill. A held symbol's bar arriving after its minute closed makes the run INCOMPLETE.
+    Every ``tick_seconds`` (bars or not), all bars already received are ingested, then the
+    engine closes the minutes the wall clock says are over (minute end + grace) and requests
+    the EOD exit on time even if the feed is silent. Fills are simulated from bar data only;
+    a symbol with no bar gets no fill. A bar for a minute the clock already closed, from a
+    symbol exposed that minute, makes the run INCOMPLETE.
     """
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -92,17 +96,22 @@ async def run_live(
 
     pump_task = asyncio.create_task(pump())
     try:
-        while True:
+        done = False
+        while not done:
             try:
-                item = await asyncio.wait_for(queue.get(), tick_seconds)
+                batch = [await asyncio.wait_for(queue.get(), tick_seconds)]
             except TimeoutError:
-                item = None
-            if item is _END:
-                break
-            if item is not None:
+                batch = []
+            while not queue.empty():  # everything already received goes in BEFORE the clock closes minutes
+                batch.append(queue.get_nowait())
+            for item in batch:
+                if item is _END:
+                    done = True
+                    break
                 log.debug("bar %s %s o=%.2f h=%.2f l=%.2f c=%.2f", item.symbol, item.ts.strftime("%H:%M"), item.open, item.high, item.low, item.close)
                 engine.on_bar(item)
-            engine.close_due(clock())
+            if not done:
+                engine.close_due(clock())
         await pump_task  # re-raise a feed error (auth failure, ...) instead of hiding it
     finally:
         pump_task.cancel()

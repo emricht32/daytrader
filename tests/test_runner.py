@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -11,7 +12,7 @@ from daytrader.feeds import load_csv, save_csv, synthetic_bars
 from daytrader.journal import Journal
 from daytrader.runner import build_engine, run_live
 
-from helpers import MONDAY, make_bar, minutes
+from helpers import MONDAY, at, make_bar, minutes
 from test_engine import stopped_out_day
 from test_replays import AFTER_ENTRY, TEST_1555, breakout
 
@@ -29,7 +30,7 @@ def test_run_live_trades_and_flattens_on_shutdown():
     bars = stopped_out_day()[:17]  # breakout + stop, then the feed just ends
     with Journal() as journal:
         engine = build_engine(Settings(), journal)
-        asyncio.run(run_live(engine, ListFeed(bars)))
+        asyncio.run(run_live(engine, ListFeed(bars), clock=lambda: at("09:30")))  # pre-market: the clock closes nothing
         assert [t.exit_reason for t in engine.trades] == ["stop"]
 
 
@@ -80,8 +81,10 @@ def test_resume_restores_equity_and_entry_history(tmp_path):
         assert journal.realized_pnl() == pytest.approx(loss)
         assert len(journal.entry_days()) == 1
         resumed = build_engine(Settings(), journal, resume=True)
-        resumed.run(stopped_out_day())  # same day again: strategy re-fires, risk sees 2 entries today
+        tuesday = [replace(bar, ts=bar.ts + timedelta(days=1)) for bar in stopped_out_day()]
+        resumed.run(tuesday)  # replaying Monday would be rejected as stale
         assert resumed.trades[0].qty < first.trades[0].qty  # sized off the smaller equity
+        assert len(journal.entry_days()) == 2
 
 
 def test_next_day_resume_gets_a_fresh_baseline_after_a_halt(tmp_path):

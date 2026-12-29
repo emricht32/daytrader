@@ -84,12 +84,18 @@ class PaperBroker:
         canceled, self._canceled = self._canceled, []
         return canceled
 
+    def cancel_expired(self, now: datetime) -> None:
+        for symbol, order in list(self._pending.items()):
+            if _expired(order, now):
+                del self._pending[symbol]
+                self._canceled.append((order, "expired"))
+
     # -- BarDriven ---------------------------------------------------------
 
     def process_bar(self, bar: Bar) -> None:
         order = self._pending.pop(bar.symbol, None)
         if order is not None:
-            if order.expires_at is not None and bar.ts >= order.expires_at:
+            if _expired(order, bar.ts):
                 self._canceled.append((order, "expired"))
             else:
                 self._open(order, bar)
@@ -148,6 +154,11 @@ class PaperBroker:
     def _slip(self, price: float, *, buying: bool) -> float:
         factor = self._config.slippage_bps / 10_000
         return price * (1 + factor) if buying else price * (1 - factor)
+
+
+def _expired(order: BracketOrder, moment: datetime) -> bool:
+    """An entry may only fill on a bar starting before ``expires_at``."""
+    return order.expires_at is not None and moment >= order.expires_at
 
 
 def _exit_hit(position: Position, bar: Bar) -> tuple[float, str, bool] | None:

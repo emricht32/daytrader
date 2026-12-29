@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from daytrader.models import AccountSnapshot, Bar, BracketOrder, Position, Trade
@@ -32,6 +33,11 @@ class Broker(Protocol):
     def drain_canceled_entries(self) -> list[tuple[BracketOrder, str]]:
         """(order, reason) for entries canceled unfilled since the last call: expired, or
         canceled by flatten_all."""
+        ...
+
+    def cancel_expired(self, now: datetime) -> None:
+        """Cancel pending entries whose ``expires_at`` <= ``now`` (engine time): no bar
+        still to come could fill them."""
         ...
 
 

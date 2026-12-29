@@ -38,7 +38,6 @@ TEST_0950_TARGET = make_bar("09:50", 110, 110, 110, 110)  # gaps through the 106
 FLAT_BEFORE_GAP = breakout() + [AFTER_ENTRY, *other("09:47", "09:50"), TEST_0950_TARGET, *other("09:50", "09:54")]
 
 
-@xfail
 def test_late_bar_for_a_minute_when_the_symbol_was_held_is_incomplete_even_if_flat_now():
     arrival = FLAT_BEFORE_GAP + [TEST_0947_GAP]  # TEST already exited at 110 when the gap shows up
     (sorted_trade,), sorted_halted, _ = replay(sorted(arrival, key=lambda b: (b.ts, b.symbol)))
@@ -48,7 +47,6 @@ def test_late_bar_for_a_minute_when_the_symbol_was_held_is_incomplete_even_if_fl
     assert verdict(result.report).startswith("INCOMPLETE")
 
 
-@xfail
 def test_identical_repeat_of_a_processed_held_bar_is_not_incomplete():
     with Journal() as journal:
         engine = engine_with(journal)
@@ -59,7 +57,7 @@ def test_identical_repeat_of_a_processed_held_bar_is_not_incomplete():
 # -- High: live queue, bars already available are ingested before the clock closes ------
 
 
-@pytest.mark.parametrize("order", [pytest.param("other-first", marks=xfail), "test-first"])  # test-first: guard
+@pytest.mark.parametrize("order", ["other-first", "test-first"])
 def test_queued_same_minute_bars_give_the_same_risk_result(order):
     pair = [OTHER_1555, TEST_1555] if order == "other-first" else [TEST_1555, OTHER_1555]
     with Journal() as journal:
@@ -72,7 +70,6 @@ def test_queued_same_minute_bars_give_the_same_risk_result(order):
 # -- High: the wall clock requests EOD even with an empty buffer -------------------------
 
 
-@xfail
 def test_wall_clock_requests_eod_exit_with_no_buffered_minutes():
     with Journal() as journal:
         engine = engine_with(journal)
@@ -97,7 +94,6 @@ def crash_while_holding(path):
             engine.on_bar(bar)
 
 
-@xfail
 def test_restored_halt_exits_restored_positions(tmp_path):
     path = tmp_path / "paper.db"
     crash_while_holding(path)
@@ -112,7 +108,6 @@ def test_restored_halt_exits_restored_positions(tmp_path):
 # -- High: resume chronology --------------------------------------------------------------
 
 
-@xfail
 def test_resume_rejects_bars_older_than_the_saved_state(tmp_path):
     path = tmp_path / "paper.db"
     crash_while_holding(path)
@@ -122,7 +117,6 @@ def test_resume_rejects_bars_older_than_the_saved_state(tmp_path):
         assert resumed.trades == [] and resumed.ignored_bars == 1
 
 
-@xfail
 def test_crash_then_next_day_open_enforces_the_missed_flatten(tmp_path):
     path = tmp_path / "paper.db"
     crash_while_holding(path)
@@ -149,7 +143,6 @@ def test_second_writer_on_the_same_journal_is_refused(tmp_path):
 # -- Other findings -------------------------------------------------------------------------
 
 
-@xfail
 def test_expired_entry_frees_its_slot_without_waiting_for_its_symbol():
     other_range = [make_bar(m, 100, 101, 99, 100, symbol="OTHER") for m in minutes("09:30", "09:45")]
     other_wait = [make_bar(m, 100, 100.5, 99.5, 100, symbol="OTHER") for m in minutes("09:45", "09:59")]
@@ -179,7 +172,6 @@ def test_malformed_record_is_skipped_and_the_next_bar_delivered(bad):
     assert [bar.symbol for bar in parse_stream_message(message)] == ["AAPL"]
 
 
-@xfail
 def test_shutdown_before_any_resumed_bar_still_reports_the_open_position(tmp_path):
     path = tmp_path / "paper.db"
     crash_while_holding(path)
