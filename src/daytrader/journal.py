@@ -4,7 +4,8 @@
 Trades and the open-position snapshot are written in ONE transaction, so a crash can't
 leave a position both closed (in trades) and open (in positions), or neither. A file
 journal has ONE writer: a second process (or engine) opening it is refused, so two
-sessions can't both act on the same snapshot. POSIX only (flock).
+sessions can't both act on the same snapshot. Readers (the MCP server) open it read-only
+and take no lock. POSIX only (flock).
 """
 
 from __future__ import annotations
@@ -75,6 +76,18 @@ class Journal:
         if mode is not None:
             self._claim(mode)
 
+    @classmethod
+    def read_only(cls, path: str | Path) -> Journal:
+        """Open an existing journal for reading while a session may be writing it: no lock,
+        and SQLite refuses any write."""
+        if not Path(path).is_file():
+            raise FileNotFoundError(f"no journal at {path}; start `daytrader paper` first")
+        journal = cls.__new__(cls)
+        journal._path, journal._lock = path, None
+        journal._db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+        journal._db.row_factory = sqlite3.Row
+        return journal
+
     def _claim(self, mode: str) -> None:
         stored = self._meta("mode")
         if stored is None and self._has_history():
@@ -93,18 +106,28 @@ class Journal:
     def claim_starting_cash(self, amount: float) -> None:
         """Stamp the account's starting cash on first use; a different value later is an
         error (editing the config must not deposit or withdraw money)."""
-        stored = self._meta("starting_cash")
+        stored = self.starting_cash()
         if stored is None:
             self._write("INSERT INTO meta (key, value) VALUES ('starting_cash', ?)", (repr(amount),))
-        elif float(stored) != amount:
+        elif stored != amount:
             raise ValueError(
-                f"{self._path} was started with starting_cash {float(stored):,.2f}; the config says "
+                f"{self._path} was started with starting_cash {stored:,.2f}; the config says "
                 f"{amount:,.2f}. Restore the original value or use a new --journal."
             )
 
     def _meta(self, key: str) -> str | None:
         row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row[0] if row else None
+
+    def starting_cash(self) -> float | None:
+        stored = self._meta("starting_cash")
+        return float(stored) if stored is not None else None
+
+    def save_paused(self, paused: bool) -> None:
+        self._write("INSERT OR REPLACE INTO meta (key, value) VALUES ('paused', ?)", (str(int(paused)),))
+
+    def paused(self) -> bool:
+        return self._meta("paused") == "1"
 
     def _has_history(self) -> bool:
         tables = ("decisions", "trades", "events", "positions", "sessions")
@@ -151,18 +174,9 @@ class Journal:
                 ],
             )
             if closed_through is not None:
-                self._put_resume_point(closed_through)
-
-    def save_resume_point(self, closed_through: datetime) -> None:
-        """Advance the resume point alone: every minute through it is over, and nothing the
-        journal holds changed (other than prices, which the next bar replaces)."""
-        with self._db:
-            self._put_resume_point(closed_through)
-
-    def _put_resume_point(self, closed_through: datetime) -> None:
-        self._db.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('closed_through', ?)", (closed_through.isoformat(),)
-        )
+                self._db.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('closed_through', ?)", (closed_through.isoformat(),)
+                )
 
     def resume_point(self) -> datetime | None:
         stored = self._meta("closed_through")
@@ -199,6 +213,12 @@ class Journal:
         """Net P&L of closed trades (both commissions included)."""
         return self._db.execute("SELECT COALESCE(SUM(pnl), 0) FROM trades").fetchone()[0]
 
+    def cash(self, starting_cash: float) -> float:
+        """Cash now: starting cash + closed P&L - entry fees already paid on open positions.
+        Equity is this plus the open positions' unrealized P&L."""
+        paid_entry_fees = self._db.execute("SELECT COALESCE(SUM(entry_commission), 0) FROM positions").fetchone()[0]
+        return starting_cash + self.realized_pnl() - paid_entry_fees
+
     def open_positions(self) -> list[Position]:
         rows = self._db.execute(f"SELECT {', '.join(_POSITION_COLUMNS)} FROM positions ORDER BY symbol")
         return [
@@ -225,6 +245,20 @@ class Journal:
     def _write(self, sql: str, params: tuple) -> None:
         with self._db:  # commit per write so a crash never loses the record
             self._db.execute(sql, params)
+
+
+def in_use(journal_path: str | Path) -> bool:
+    """True while a session holds the journal's lock (i.e. `daytrader paper` is running)."""
+    lock_path = Path(f"{journal_path}.lock")
+    if not lock_path.exists():
+        return False
+    with lock_path.open("a") as handle:  # "a": never truncate a lock file someone holds
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
 
 
 def _lock_exclusively(lock_path: Path, journal_path: str | Path) -> IO[str]:

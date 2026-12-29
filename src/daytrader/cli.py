@@ -1,4 +1,5 @@
-"""Command line: backtest, demo, fetch (Alpaca history) and paper (Alpaca live bars)."""
+"""Command line: backtest, demo, walkforward, fetch (Alpaca history), paper (Alpaca live
+bars) and mcp (control a running paper session from an AI assistant)."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import TextIO
 
 from daytrader.config import Settings, load_dotenv, load_settings
+from daytrader.control import Inbox
 from daytrader.feeds import load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
 from daytrader.market import ET
@@ -89,11 +91,11 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
 
     feed = BarStream(Credentials.from_env(), _symbols(args.symbols), feed=args.feed)
     journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
-    with Journal(journal_path, mode="paper") as journal:
+    with Journal(journal_path, mode="paper") as journal, Inbox(journal_path) as inbox:
         engine = build_engine(settings, journal, resume=True)
         log.info("paper trading %s; Ctrl-C to stop", args.symbols)
         try:
-            asyncio.run(run_live(engine, feed))
+            asyncio.run(run_live(engine, feed, inbox=inbox))
         except KeyboardInterrupt:
             pass
         session_pnl = sum(trade.pnl for trade in engine.trades)
@@ -101,6 +103,12 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
         if engine.unresolved:
             print(f"UNRESOLVED: {', '.join(engine.unresolved)} still open with no bar to exit on; "
                   "saved in the journal, exits on its first bar when you restart")
+
+
+def _mcp(args: argparse.Namespace, settings: Settings) -> None:
+    from daytrader.mcp_server import serve
+
+    serve(Path(args.journal) if args.journal else PAPER_JOURNAL)
 
 
 def _symbols(text: str) -> list[str]:
@@ -134,6 +142,9 @@ def _parser() -> argparse.ArgumentParser:
         help="[strategy.orb] values to try, repeatable, e.g. --grid range_minutes=5,15,30",
     )
     walkforward.set_defaults(handler=_walkforward)
+
+    mcp = commands.add_parser("mcp", help="MCP server (stdio): status, pnl, pause, resume, flatten_all for a paper session")
+    mcp.set_defaults(handler=_mcp)
 
     demo = commands.add_parser("demo", help="run on synthetic random-walk bars (should NOT be profitable)")
     demo.add_argument("--symbols", default="AAPL,MSFT,NVDA")

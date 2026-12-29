@@ -13,6 +13,7 @@ from typing import Protocol
 
 from daytrader.brokers.paper import PaperBroker
 from daytrader.config import Settings
+from daytrader.control import Inbox, drain
 from daytrader.engine import Engine
 from daytrader.journal import MEMORY, Journal
 from daytrader.metrics import Report, summarize
@@ -40,18 +41,21 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
     """``resume`` rebuilds the session from the journal so a restart can't reset risk or
     lose exposure: closed P&L, open positions (with their pending exits and the entry fees
     already paid), executed-entry history (PDT, trades per day) and the latest day's
-    baseline and halt state."""
+    baseline and halt state, and the operator pause."""
     paper, risk, positions, resume_from = settings.paper, RiskManager(settings.risk), [], None
     if resume:
         journal.claim_starting_cash(paper.starting_cash)
         positions = journal.open_positions()
         resume_from = journal.resume_point()
-        paid_entry_fees = sum(p.entry_commission for p in positions)
-        paper = replace(paper, starting_cash=paper.starting_cash + journal.realized_pnl() - paid_entry_fees)
+        paper = replace(paper, starting_cash=journal.cash(paper.starting_cash))
         risk.restore_entries(journal.entry_days())
         if (session := journal.last_session()) is not None:
             risk.restore_session(*session)
-        log.info("resumed from journal: cash %.2f, %d open position(s)", paper.starting_cash, len(positions))
+        risk.set_paused(journal.paused())
+        log.info(
+            "resumed from journal: cash %.2f, %d open position(s)%s",
+            paper.starting_cash, len(positions), ", PAUSED (no new entries)" if risk.paused else "",
+        )
     return Engine(
         OpeningRangeBreakout(settings.orb), risk, PaperBroker(paper, positions), journal, resume_from=resume_from
     )
@@ -79,6 +83,7 @@ async def run_live(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     tick_seconds: float = 1.0,
+    inbox: Inbox | None = None,
 ) -> None:
     """Feed live bars into the engine until cancelled (Ctrl-C) or the feed ends.
 
@@ -86,7 +91,8 @@ async def run_live(
     engine closes the minutes the wall clock says are over (minute end + grace) and requests
     the EOD exit on time even if the feed is silent. Fills are simulated from bar data only;
     a symbol with no bar gets no fill. A bar for a minute the clock already closed, from a
-    symbol exposed that minute, makes the run INCOMPLETE.
+    symbol exposed that minute, makes the run INCOMPLETE. Operator commands in ``inbox`` are
+    applied each tick before that tick's bars.
     """
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -107,6 +113,8 @@ async def run_live(
                 batch = []
             while not queue.empty():  # everything already received goes in BEFORE the clock closes minutes
                 batch.append(queue.get_nowait())
+            if inbox is not None:
+                drain(inbox, engine, clock())
             for item in batch:
                 if item is _END:
                     done = True

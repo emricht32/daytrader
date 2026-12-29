@@ -97,12 +97,12 @@ class Engine:
     def close_due(self, now: datetime) -> None:
         """Live only: the wall clock is the authority on which minutes are over. Close every
         buffered minute that is overdue (end + grace), mark minutes with no bars at all as
-        closed too (a bar for them later is late), save the resume point, and request the EOD
-        exit even if nothing is buffered. Never invents a fill: requested exits fill on each
-        symbol's next bar.
+        closed too (a bar for them later is late), checkpoint, and request the EOD exit even if
+        nothing is buffered. Never invents a fill: requested exits fill on each symbol's next bar.
 
-        Saving the resume point here, about once a second and only when it moved, keeps it
-        current through quiet stretches, so a restart rejects bars from minutes already over.
+        The checkpoint here, about once a second and only when the resume point moved, keeps
+        it and the saved marks current through quiet stretches: a restart rejects bars from
+        minutes already over, and `daytrader mcp` reports prices at most a minute old.
         Backtests never call this (they never resume), so they skip the per-minute write."""
         due = (now - MINUTE - self._wall_grace).astimezone(ET).replace(second=0, microsecond=0)
         while self._open and min(self._open) <= due:
@@ -111,14 +111,25 @@ class Engine:
             self._exposure.record(self._closed_through + MINUTE, due, self._broker.account().open_symbols)
             self._closed_through = due
         if self._closed_through != self._saved_through:
-            self._journal.save_resume_point(self._closed_through)
-            self._saved_through = self._closed_through
+            self._collect(force=True)
         if self._day is None or not self._broker.account().open_symbols:
             return
         if trading_day(now) != self._day:
             self._flatten("missed_eod", at=now)
         elif self._risk.should_flatten(now):
             self._flatten("eod", at=now)
+
+    def set_paused(self, paused: bool, at: datetime) -> None:
+        """Operator control. Paused: no new entries; stops, targets and the EOD exit keep
+        working. Saved in the journal, so a restart stays paused."""
+        self._risk.set_paused(paused)
+        self._journal.save_paused(paused)
+        self._journal.record_event(at, "pause" if paused else "resume", "operator")
+
+    def flatten_all(self, reason: str, at: datetime) -> int:
+        """Cancel pending entries and request market exits now; exits fill on each symbol's
+        next bar. Returns how many orders that touched."""
+        return self._flatten(reason, at=at)
 
     def finish(self, reason: str) -> None:
         """Call when the bar source ends or the bot shuts down. Positions that get no later
@@ -226,11 +237,13 @@ class Engine:
         self._risk.start_day(day, self._broker.account().equity)
         self._journal.save_session(day, self._risk.day_start_equity, self._risk.halted)
 
-    def _flatten(self, reason: str, *, at: datetime | None = None) -> None:
-        if self._broker.flatten_all(reason):
+    def _flatten(self, reason: str, *, at: datetime | None = None) -> int:
+        touched = self._broker.flatten_all(reason)
+        if touched:
             log.info("FLATTEN requested (%s): market exits fill on each symbol's next bar", reason)
             self._journal.record_event(at or self._decided_at, "flatten", reason)
         self._collect()
+        return touched
 
     def _collect(self, *, force: bool = False) -> None:
         for order, reason in self._broker.drain_canceled_entries():
@@ -248,7 +261,7 @@ class Engine:
         # Checkpoint when trades closed or the position set / exit requests changed, with the
         # last closed minute as the resume point. Price-only changes don't trigger a write:
         # after a crash, saved marks can lag many price updates (the next bar replaces them).
-        # Live, close_due also advances the resume point on its own every minute.
+        # Live, close_due also checkpoints every minute, which refreshes the saved marks.
         positions = self._broker.positions()
         key = _position_key(positions)
         if trades or force or key != self._checkpointed:

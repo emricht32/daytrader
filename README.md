@@ -66,6 +66,38 @@ Free-plan caveats:
 * One stream connection at a time, and a cap on streamed symbols. Don't run two sessions.
 * Bars missed during a reconnect are not replayed.
 
+## Checking on a paper session from an AI assistant (MCP)
+
+`daytrader mcp` is an MCP server (stdio) for a running `daytrader paper` session. It
+answers in small JSON, so checking in costs a few hundred tokens, not a journal dump.
+
+```sh
+uv sync --extra mcp          # optional dependency: the bot itself doesn't need it
+```
+
+Register it with your MCP client (Claude Desktop, Code Puppy, ...), using absolute paths:
+
+```json
+{"mcpServers": {"daytrader": {
+  "command": "uv",
+  "args": ["--directory", "/path/to/daytrader", "run", "daytrader", "--journal", "data/paper.db", "mcp"]
+}}}
+```
+
+| Tool | Does |
+|---|---|
+| `status` | running?, paused / halted, equity, open positions with marks (refreshed every minute) |
+| `pnl` | today's and total P&L, today's closed trades |
+| `pause` | no new entries; open positions keep their stop, target and EOD exit. Survives restarts |
+| `resume` | allows entries again |
+| `flatten_all` | pauses, cancels pending entries, exits everything at market on each symbol's next bar |
+
+The server only **reads** the journal (read-only, no lock), so the session stays its only
+writer. Commands go into a small inbox file next to it; the session applies them within
+about a second and the tool returns the result. If no session is running, the command is
+queued and applies on the next `daytrader paper` start (`status` shows `queued_commands`).
+Nothing in the MCP server can open a position, change a risk limit or reach a broker.
+
 ## Backtesting your own data
 
 ```sh
@@ -107,12 +139,14 @@ overfitting looks like.
 ```
 Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
   ▲         │
-  │         ├──► RiskManager (size, kill switch, PDT, entry window)
+  │         ├──► RiskManager (size, kill switch, PDT, entry window, operator pause)
   │         │
   │         ├──► Broker protocol ─► PaperBroker  (backtest + paper trading)
   │         │                    └► WebullBroker (TODO, live)
-  │         └──► Journal (SQLite: decisions, trades, events)
-  │
+  │         └──► Journal (SQLite: decisions, trades, events) ◄── read-only ── MCP server
+  │                                                                            │
+  │   control inbox (<journal>.control.db) ◄── pause / resume / flatten_all ───┘
+  │       └─► applied by the paper session once a tick
   CSV file | synthetic | Alpaca REST (fetch) | Alpaca WebSocket (paper)
 ```
 
@@ -164,6 +198,6 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 2. (done) Alpaca history (`fetch`) and live paper trading (`paper`)
 3. Backtest ORB on a year+ of real data with `walkforward`; tune or replace it until the
    out-of-sample verdict says GO
-4. MCP server: `status`, `pnl`, `pause`, `flatten_all` (small JSON responses = few tokens)
+4. (done) MCP server: `status`, `pnl`, `pause`, `resume`, `flatten_all` (`daytrader mcp`)
 5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
 6. Optional: once-a-day LLM journal review (a few thousand tokens per day)

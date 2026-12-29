@@ -67,12 +67,20 @@ class RiskManager:
         self._day: date | None = None
         self._day_start_equity = 0.0
         self._halted = False
+        self._paused = False  # set by an operator (MCP pause / flatten_all); only blocks entries
         self._saved_session: tuple[date, float, bool] | None = None
         self._entry_days: list[date] = []  # every entry is a day trade: we always flatten by the close
 
     @property
     def halted(self) -> bool:
         return self._halted
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = paused
 
     @property
     def day_start_equity(self) -> float:
@@ -121,6 +129,8 @@ class RiskManager:
             return Decision.reject("equity not finite")
         if self._halted:
             return Decision.reject("halted: daily loss limit")
+        if self._paused:
+            return Decision.reject("paused by operator")
         if signal.symbol in c.excluded_symbols:
             return Decision.reject("excluded symbol")
         if signal.side is Side.SHORT and not c.allow_short:
