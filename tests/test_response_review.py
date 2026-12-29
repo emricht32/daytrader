@@ -130,7 +130,6 @@ def test_crash_then_next_day_open_enforces_the_missed_flatten(tmp_path):
 # -- High if sessions overlap: one writer per journal -------------------------------------
 
 
-@xfail
 def test_second_writer_on_the_same_journal_is_refused(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path, mode="paper"):
@@ -181,7 +180,6 @@ def test_shutdown_before_any_resumed_bar_still_reports_the_open_position(tmp_pat
         assert resumed.unresolved == ["TEST"]
 
 
-@xfail
 def test_resume_with_a_different_starting_cash_is_refused(tmp_path):
     path = tmp_path / "paper.db"
     crash_while_holding(path)
@@ -190,7 +188,6 @@ def test_resume_with_a_different_starting_cash_is_refused(tmp_path):
         build_engine(richer, journal, resume=True)
 
 
-@xfail
 def test_populated_legacy_journal_without_a_mode_must_be_claimed_explicitly(tmp_path):
     path = tmp_path / "old.db"
     with Journal(path) as journal:  # an older version: no mode stamp, but real history

@@ -42,6 +42,7 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
     baseline and halt state."""
     paper, risk, positions, resume_from = settings.paper, RiskManager(settings.risk), [], None
     if resume:
+        journal.claim_starting_cash(paper.starting_cash)
         positions = journal.open_positions()
         resume_from = journal.resume_point()
         paid_entry_fees = sum(p.entry_commission for p in positions)

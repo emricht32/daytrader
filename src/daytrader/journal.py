@@ -2,15 +2,19 @@
 (open positions, each day's baseline and halt), committed immediately.
 
 Trades and the open-position snapshot are written in ONE transaction, so a crash can't
-leave a position both closed (in trades) and open (in positions), or neither.
+leave a position both closed (in trades) and open (in positions), or neither. A file
+journal has ONE writer: a second process (or engine) opening it is refused, so two
+sessions can't both act on the same snapshot. POSIX only (flock).
 """
 
 from __future__ import annotations
 
+import fcntl
 import sqlite3
 from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
+from typing import IO
 
 from daytrader.market import trading_day
 from daytrader.models import Position, Side, Signal, Trade
@@ -56,24 +60,55 @@ _POSITION_COLUMNS = (
 
 class Journal:
     """``mode`` (e.g. "paper", "backtest") is stamped on first use; opening the same file
-    for a different mode is an error, so a backtest can't pollute the paper account."""
+    for a different mode is an error, so a backtest can't pollute the paper account. A
+    journal with history but no stamp (older version) must be claimed explicitly."""
 
     def __init__(self, path: str | Path = MEMORY, *, mode: str | None = None) -> None:
+        self._path = path
+        self._lock: IO[str] | None = None
         if str(path) != MEMORY:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
+            self._lock = _lock_exclusively(Path(f"{path}.lock"), path)
         self._db = sqlite3.connect(str(path))
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
         if mode is not None:
-            self._claim(path, mode)
+            self._claim(mode)
 
-    def _claim(self, path: str | Path, mode: str) -> None:
-        with self._db:
-            self._db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('mode', ?)", (mode,))
-        stored = self._db.execute("SELECT value FROM meta WHERE key = 'mode'").fetchone()[0]
-        if stored != mode:
+    def _claim(self, mode: str) -> None:
+        stored = self._meta("mode")
+        if stored is None and self._has_history():
             self.close()
-            raise ValueError(f"{path} is a {stored} journal; refusing to use it for {mode} (pass another --journal)")
+            raise ValueError(
+                f"{self._path} has history but no mode stamp (written by an older version). Claim it "
+                f"explicitly if it really is a {mode} journal: sqlite3 {self._path} "
+                f"\"INSERT INTO meta VALUES ('mode', '{mode}')\""
+            )
+        if stored is None:
+            self._write("INSERT INTO meta (key, value) VALUES ('mode', ?)", (mode,))
+        elif stored != mode:
+            self.close()
+            raise ValueError(f"{self._path} is a {stored} journal; refusing to use it for {mode} (pass another --journal)")
+
+    def claim_starting_cash(self, amount: float) -> None:
+        """Stamp the account's starting cash on first use; a different value later is an
+        error (editing the config must not deposit or withdraw money)."""
+        stored = self._meta("starting_cash")
+        if stored is None:
+            self._write("INSERT INTO meta (key, value) VALUES ('starting_cash', ?)", (repr(amount),))
+        elif float(stored) != amount:
+            raise ValueError(
+                f"{self._path} was started with starting_cash {float(stored):,.2f}; the config says "
+                f"{amount:,.2f}. Restore the original value or use a new --journal."
+            )
+
+    def _meta(self, key: str) -> str | None:
+        row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def _has_history(self) -> bool:
+        tables = ("decisions", "trades", "events", "positions", "sessions")
+        return any(self._db.execute(f"SELECT EXISTS (SELECT 1 FROM {table})").fetchone()[0] for table in tables)
 
     def __enter__(self) -> Journal:
         return self
@@ -83,6 +118,9 @@ class Journal:
 
     def close(self) -> None:
         self._db.close()
+        if self._lock is not None:
+            self._lock.close()  # releases the flock
+            self._lock = None
 
     def checkpoint(self, trades: Iterable[Trade], positions: Iterable[Position], closed_through: datetime | None) -> None:
         """Record newly closed trades, replace the open-position snapshot and the resume
@@ -118,8 +156,8 @@ class Journal:
                 )
 
     def resume_point(self) -> datetime | None:
-        row = self._db.execute("SELECT value FROM meta WHERE key = 'closed_through'").fetchone()
-        return datetime.fromisoformat(row[0]) if row else None
+        stored = self._meta("closed_through")
+        return datetime.fromisoformat(stored) if stored else None
 
     def save_session(self, day: date, start_equity: float, halted: bool) -> None:
         self._write(
@@ -178,3 +216,15 @@ class Journal:
     def _write(self, sql: str, params: tuple) -> None:
         with self._db:  # commit per write so a crash never loses the record
             self._db.execute(sql, params)
+
+
+def _lock_exclusively(lock_path: Path, journal_path: str | Path) -> IO[str]:
+    """Hold an exclusive flock for the journal's lifetime. The OS releases it when the
+    process dies, so a crash never leaves a stale lock behind."""
+    handle = lock_path.open("w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise RuntimeError(f"{journal_path} is in use by another daytrader session; stop it first") from None
+    return handle
