@@ -32,7 +32,6 @@ def breakout():
 # -- B1: a bar that is not strictly newer must not fill anything ---------------------
 
 
-@pytest.mark.xfail(strict=True, reason="B1: duplicate/older bar fills the pending entry")
 @pytest.mark.parametrize(
     "late_bar",
     [
@@ -54,7 +53,6 @@ OTHER_1555 = make_bar("15:55", 100, 100, 100, 100, symbol="OTHER")
 TEST_1555 = make_bar("15:55", 90, 91, 89, 90)  # gaps through TEST's stop
 
 
-@pytest.mark.xfail(strict=True, reason="B2: EOD flatten runs before TEST's 15:55 bar is seen")
 def test_b2_same_minute_arrival_order_does_not_change_fills_pnl_or_halt():
     other_first = replay(breakout() + [AFTER_ENTRY, OTHER_1555, TEST_1555])
     test_first = replay(breakout() + [AFTER_ENTRY, TEST_1555, OTHER_1555])

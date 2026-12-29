@@ -40,7 +40,9 @@ uv run daytrader paper --symbols AAPL,MSFT,NVDA,AMD,META
 
 Paper mode journals to `data/paper.db` and **resumes** from it on restart: paper equity,
 the PDT counter and today's trade count all carry over, so a restart can't reset your limits.
-Ctrl-C flattens any open paper positions before exiting.
+Ctrl-C stops the session. A paper position still open at that point can't be exited (there is
+no later bar to fill on), so it is journaled and printed as UNRESOLVED instead of being sold at
+a made-up price. It is not carried over on restart yet (see HANDOFF_RESOLUTION.md, B4).
 
 Free-plan caveats:
 * The live stream is **IEX only**: bars are built from IEX trades (a small slice of total
@@ -81,8 +83,11 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
   and the `Broker` implementation.
 * **Brackets live at the broker.** Stop and target are submitted with the entry, so a
   crashed bot still has protected positions.
-* **Pessimistic paper fills.** Entries fill at the next bar's open, market fills pay
-  slippage, and a bar that touches both stop and target counts as a stop.
+* **Paper fills lean pessimistic.** Entries and flatten exits fill at the next bar's open,
+  market fills pay slippage, and a bar that touches both stop and target counts as a stop.
+  Known exception: a take-profit fills when price merely touches the target.
+* **Order-independent minutes.** Bars are processed a whole minute at a time; duplicate or
+  out-of-order bars are ignored and journaled.
 
 ## Risk defaults (`config.toml`)
 
@@ -90,10 +95,10 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
 |---|---|
 | Risk per trade | 0.5% of equity |
 | Max notional per position | 25% of equity |
-| Daily loss kill switch | −2% → flatten and stop for the day |
+| Daily loss kill switch | −2% → stop for the day, market exits on the next bars |
 | Max open positions / trades per day | 2 / 4 |
 | Entry window | 09:35 – 15:44 ET |
-| Flatten everything | 15:55 ET |
+| Flatten everything | decided at the 15:55 ET bar's close, fills at the next bar |
 | Shorting | off |
 | PDT guard | max 3 day trades / 5 business days when equity < $25k |
 | Excluded symbols | `WMT` (symbols the bot must never trade) |
@@ -105,7 +110,8 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 * Market holidays are not modeled (PDT window counts weekdays).
 * Cash-account settlement (T+1) is not modeled; use a margin account or keep size small.
 * Intrabar order of high/low is unknown; the stop-first assumption is deliberate.
-* Restarting mid-day resets the daily-loss baseline to the equity at restart.
+* Restarting mid-day resets the daily-loss baseline to the equity at restart, and a halt
+  does not survive a restart (HANDOFF_RESOLUTION.md, B4: deferred).
 * Starting the paper session after 09:45 ET means no ORB trades that day (no opening range).
 
 ## Roadmap

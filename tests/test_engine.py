@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import time
 
 import pytest
 
@@ -48,6 +49,26 @@ def test_daily_loss_limit_flattens_and_halts():
         engine.run(bars)
         (trade,) = engine.trades
         assert trade.exit_reason == "daily_loss_limit"
+        assert trade.closed_at == bars[17].ts  # decided after 09:46 closed, filled at 09:47 open
+
+
+def test_open_position_without_a_later_bar_is_unresolved_not_sold():
+    bars = stopped_out_day()[:16] + [make_bar("09:46", 101.5, 102, 101, 101.8)]
+    with Journal() as journal:
+        engine = make_engine(journal)
+        engine.run(bars)
+        assert engine.trades == [] and journal.trades() == []
+        assert engine.unresolved == ["TEST"]
+        assert [kind for _, kind, _ in journal.events()][-1] == "unresolved"
+
+
+def test_ignored_bars_are_counted_and_journaled():
+    bars = stopped_out_day()[:16]
+    with Journal() as journal:
+        engine = make_engine(journal)
+        engine.run(bars + [bars[15], bars[3]])  # duplicate of the open minute, then an old bar
+        assert engine.ignored_bars == 2
+        assert [kind for _, kind, _ in journal.events()].count("ignored_bar") == 2
 
 
 def test_synthetic_backtest_is_deterministic_and_always_flat_by_close():
@@ -59,7 +80,8 @@ def test_synthetic_backtest_is_deterministic_and_always_flat_by_close():
     assert engine.trades, "expected the synthetic data to produce some trades"
     for trade in engine.trades:
         assert trade.closed_at.astimezone(ET).date() == trade.opened_at.astimezone(ET).date()
-        assert trade.closed_at.astimezone(ET).time() <= settings.risk.flatten_at
+        assert trade.closed_at.astimezone(ET).time() < time(16, 0)
+    assert engine.unresolved == []
     first = run_backtest(settings, bars)
     second = run_backtest(settings, bars)
     assert first == second

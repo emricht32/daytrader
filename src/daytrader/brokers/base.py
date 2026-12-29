@@ -15,8 +15,10 @@ class Broker(Protocol):
         survive the bot crashing. Returns a broker order id."""
         ...
 
-    def flatten_all(self, reason: str) -> None:
-        """Cancel pending entries and close every open position at market."""
+    def flatten_all(self, reason: str) -> int:
+        """Cancel pending entries and send a market exit for every open position.
+        Exits fill at the next real price, never a remembered one. Idempotent; returns
+        how many entries were canceled plus exits newly requested."""
         ...
 
     def drain_closed_trades(self) -> list[Trade]:

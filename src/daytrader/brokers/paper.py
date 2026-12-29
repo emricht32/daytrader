@@ -18,11 +18,14 @@ class PaperConfig:
 class PaperBroker:
     """Simulates a broker that holds bracket orders on its side.
 
-    The fill model is pessimistic on purpose, because optimistic backtests lose real money:
+    The fill model aims to be pessimistic, because optimistic backtests lose real money:
     - Entries fill at the NEXT bar's open (you can't trade the close you just saw).
+    - Flatten requests are market exits that fill at that symbol's NEXT bar's open, never
+      at a remembered (possibly stale) price. No next bar = still open (unresolved).
     - Market fills (entry, stop, flatten) pay slippage. Take-profit limits don't.
     - If one bar touches both stop and target, the stop wins.
     - Gaps through a level fill at the open, not at the level.
+    Known optimism: a target fills on a touch (see HANDOFF_RESPONSE.md, R2).
     """
 
     def __init__(self, config: PaperConfig = PaperConfig()) -> None:
@@ -30,6 +33,7 @@ class PaperBroker:
         self._realized = config.starting_cash
         self._positions: dict[str, Position] = {}
         self._pending: dict[str, BracketOrder] = {}
+        self._exits: dict[str, str] = {}  # symbol -> reason, market exit awaiting the next bar
         self._last_bar: dict[str, Bar] = {}
         self._closed: list[Trade] = []
         self._order_seq = 0
@@ -55,11 +59,13 @@ class PaperBroker:
         self._order_seq += 1
         return f"paper-{self._order_seq}"
 
-    def flatten_all(self, reason: str) -> None:
+    def flatten_all(self, reason: str) -> int:
+        canceled = len(self._pending)
         self._pending.clear()
-        for position in list(self._positions.values()):
-            last = self._last_bar[position.symbol]
-            self._close(position, last.close, last.ts, reason, market=True)
+        requested = [symbol for symbol in self._positions if symbol not in self._exits]
+        for symbol in requested:
+            self._exits[symbol] = reason
+        return canceled + len(requested)
 
     def drain_closed_trades(self) -> list[Trade]:
         closed, self._closed = self._closed, []
@@ -73,7 +79,8 @@ class PaperBroker:
             self._open(order, bar)
         position = self._positions.get(bar.symbol)
         if position is not None:
-            hit = _exit_hit(position, bar)
+            exit_reason = self._exits.pop(bar.symbol, None)
+            hit = (bar.open, exit_reason, True) if exit_reason else _exit_hit(position, bar)
             if hit is not None:
                 price, reason, market = hit
                 self._close(position, price, bar.ts, reason, market=market)

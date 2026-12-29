@@ -79,6 +79,10 @@ class Journal:
         rows = self._db.execute("SELECT * FROM trades ORDER BY id DESC LIMIT ?", (limit,))
         return [dict(row) for row in rows]
 
+    def events(self) -> list[tuple[str, str, str]]:
+        """(ts, kind, detail), oldest first."""
+        return [tuple(row) for row in self._db.execute("SELECT ts, kind, detail FROM events ORDER BY id")]
+
     def realized_pnl(self) -> float:
         return self._db.execute("SELECT COALESCE(SUM(pnl), 0) FROM trades").fetchone()[0]
 

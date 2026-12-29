@@ -29,6 +29,8 @@ class LiveFeed(Protocol):
 class BacktestResult:
     report: Report
     rejections: Counter[str]
+    ignored_bars: int = 0
+    unresolved: tuple[str, ...] = ()  # open at end of data; excluded from the report
 
 
 def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) -> Engine:
@@ -46,11 +48,23 @@ def run_backtest(settings: Settings, bars: Iterable[Bar], journal_path: str | Pa
     with Journal(journal_path) as journal:
         engine = build_engine(settings, journal)
         engine.run(bars)
-    return BacktestResult(summarize(engine.trades, settings.paper.starting_cash), engine.rejections)
+    return BacktestResult(
+        summarize(engine.trades, settings.paper.starting_cash),
+        engine.rejections,
+        engine.ignored_bars,
+        tuple(engine.unresolved),
+    )
 
 
 async def run_live(engine: Engine, feed: LiveFeed) -> None:
-    """Feed live bars into the engine until cancelled (Ctrl-C), then flatten."""
+    """Feed live bars into the engine until cancelled (Ctrl-C) or the feed ends.
+
+    Live-mode assumption: a minute is complete when the first bar of a later minute arrives
+    (or at shutdown), so engine decisions lag the market by up to a minute. Fills are
+    simulated from bar data, so paper results match a backtest of the same bars. A symbol
+    that never reports keeps its last mark, its stops/targets don't trigger, and any exit
+    stays pending; at shutdown it is journaled as unresolved.
+    """
     try:
         async for bar in feed.bars():
             log.debug("bar %s %s o=%.2f h=%.2f l=%.2f c=%.2f", bar.symbol, bar.ts.strftime("%H:%M"), bar.open, bar.high, bar.low, bar.close)

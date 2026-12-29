@@ -59,6 +59,10 @@ def _demo(args: argparse.Namespace, settings: Settings) -> None:
 def _print_backtest(settings: Settings, bars, journal: str | None) -> None:
     result = run_backtest(settings, bars, journal or MEMORY)
     print(format_report(result.report, result.rejections))
+    if result.ignored_bars:
+        print(f"Ignored bars    {result.ignored_bars} (duplicate or out of order)")
+    if result.unresolved:
+        print(f"UNRESOLVED      {', '.join(result.unresolved)} still open at end of data, excluded from P&L")
 
 
 def _fetch(args: argparse.Namespace, settings: Settings) -> None:
@@ -77,13 +81,16 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
     journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
     with Journal(journal_path) as journal:
         engine = build_engine(settings, journal, resume=True)
-        log.info("paper trading %s; Ctrl-C to stop (open paper positions get flattened)", args.symbols)
+        log.info("paper trading %s; Ctrl-C to stop", args.symbols)
         try:
             asyncio.run(run_live(engine, feed))
         except KeyboardInterrupt:
             pass
         session_pnl = sum(trade.pnl for trade in engine.trades)
         print(f"\nsession: {len(engine.trades)} trades, P&L ${session_pnl:+,.2f}, journal {journal_path}")
+        if engine.unresolved:
+            print(f"UNRESOLVED: {', '.join(engine.unresolved)} still open with no bar to exit on; "
+                  "journaled, NOT counted in P&L or carried over on restart")
 
 
 def _symbols(text: str) -> list[str]:
