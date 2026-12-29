@@ -21,8 +21,10 @@ Repo: https://github.com/emricht32/daytrader, branch `main`.
   `_RECHECK_RESPONSE_REVIEW_RESPONSE`. The last one ends with a **"Still open"** list. Most of
   this handoff is the work that closed that list, plus two new features.
 - Python 3.12+ (developed on 3.13), standard library + `websockets`. `mcp` is an optional extra.
-- **Strategy profitability is unknown.** Only synthetic random-walk data has been run, so
-  nothing here is a profitability claim.
+- **The strategy has no edge on real data.** The owner ran `walkforward` on real Alpaca history
+  (section 3a): out of sample it lost 9.8% with profit factor 0.75. Nothing here is a
+  profitability claim. What you're validating is whether the *machinery* (fills, risk,
+  restarts, walk-forward, control) is correct, so the next strategy gets an honest test.
 
 ## 2. Scope: the commits to validate
 
@@ -61,6 +63,25 @@ With no session running, `pause` should reply `queued`, not `applied`.
 
 Real Alpaca was **never reachable** from the authoring machine, and there are no real
 credentials in the repo. Don't add any.
+
+### 3a. Real-data result (owner-reported, run on the owner's machine at `39faf07`)
+
+You can't reproduce this without Alpaca keys. Don't add any; treat these as reported numbers.
+
+```sh
+uv run daytrader fetch --symbols AAPL,MSFT,NVDA,AMD,META --start 2025-01-01 --end 2026-12-01
+#   -> saved 932399 bars to data/bars.csv
+uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid reward_risk=1.5,2,3
+```
+
+- 18 windows (train 2025-01-02 onward, last test span ending 2026-12-01). **Out of sample:**
+  316 trades, win rate 41.1%, **−$2,444.27 (−9.78%)**, PF 0.75, avg R −0.10, closed-trade DD
+  10.39%. Verdict: **NO-GO**. No window was INCOMPLETE.
+- **Even in-sample it fails:** the best of 9 settings on each training span had PF 0.70–1.27.
+  No setting reaches the 1.3 bar even with hindsight, and the pick changes almost every window.
+- **10 of the 18 test spans have exactly 12 trades.** That's the PDT guard; see W14.
+- This is the first run of `fetch` (Alpaca REST history) against the real service. It
+  produced a CSV the backtester loaded cleanly. The live WebSocket stream is still unvalidated.
 
 ## 4. Claims to verify (numbered so you can cite them)
 
@@ -133,6 +154,20 @@ credentials in the repo. Don't add any.
   may never trade. Fine for large caps, but is it documented?
 - W13. Calendar rules are verified only against 2025–2026 published calendars.
 
+**Evaluation bias (found from the real-data run)**
+- W14. **The PDT guard throttles evaluation runs.** Default `starting_cash` (25,000) *equals*
+  `pdt_equity_threshold`, so the first loss in any backtest or walk-forward window drops
+  equity below it. From then on, only 3 day trades per 5 business days are allowed, which is
+  12 per 20-day test span. That's why 10 of 18 real test spans show n=12. A synthetic check
+  (250 days, seed 11, 20-day spans) shows that losing spans lose about two thirds of their
+  trades: 12 vs 34 and 13 vs 36 trades with PDT on vs off (31–32 PDT rejections), while
+  profitable spans barely change (36 vs 37). The cut is **biased**: it removes trades from
+  losing stretches, so the reported edge is *flattered*, and the sample is about half its
+  possible size. The guard itself is correct for a margin account under $25k. Questions:
+  should evaluation runs (`walkforward`, `backtest`) default to `enforce_pdt = false`, or
+  warn when PDT rejections are a large share? Should `starting_cash` default above the
+  threshold? The owner's real account size is not stated.
+
 ## 6. Design decisions to challenge (not bugs unless you show harm)
 
 - Pause persists across restarts, and resuming requires an explicit `resume`.
@@ -145,8 +180,9 @@ credentials in the repo. Don't add any.
 ## 7. Known limits: don't re-report these
 
 T+1 settlement not modeled. Stop-first when intrabar order is unknown (deliberate). Pending
-entries are not persisted (a crash drops them, the safe side). POSIX only (`fcntl.flock`). No
-validation against a real Alpaca feed. No proven edge. `uv.lock` is gitignored on purpose: the
+entries are not persisted (a crash drops them, the safe side). POSIX only (`fcntl.flock`). The
+live Alpaca WebSocket feed has never run against the real service (REST history has; see
+3a). ORB has no edge on real data (3a). `uv.lock` is gitignored on purpose: the
 author's work laptop uses an internal package index, the personal one uses PyPI.
 
 ## 8. Ground rules
@@ -166,5 +202,5 @@ Write `HANDOFF_VALIDATION_REVIEW.md` with:
    evidence (command, test, or file:line).
 3. **Findings**, ranked **High / Medium / Low** and tagged **bug / risk / nit**. Each needs
    file:line, a reproduction (preferably the strict-xfail test name), and a suggested fix.
-4. **W1–W13:** your call on each (*real* / *not real* / *needs owner decision*).
+4. **W1–W14:** your call on each (*real* / *not real* / *needs owner decision*).
 5. Anything the author got right that a future change could easily break: tests worth keeping.
