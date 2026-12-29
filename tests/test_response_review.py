@@ -166,7 +166,6 @@ def test_expired_entry_frees_its_slot_without_waiting_for_its_symbol():
 GOOD = {"T": "b", "S": "AAPL", "t": "2026-01-05T14:45:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}
 
 
-@xfail
 @pytest.mark.parametrize(
     "bad",
     [

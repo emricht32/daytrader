@@ -58,17 +58,23 @@ class Credentials:
         return {"APCA-API-KEY-ID": self.key_id, "APCA-API-SECRET-KEY": self.secret_key}
 
 
-def parse_bar(symbol: object, raw: Mapping) -> Bar:
-    """Alpaca bar JSON (same shape for REST and stream). ``t`` is the bar start in UTC.
-    Any malformed record (missing or null field, bad number, bad bar) raises ValueError."""
+def parse_bar(symbol: object, raw: object) -> Bar:
+    """Alpaca bar JSON (same shape for REST and stream). ``t`` is the bar start, with an
+    explicit UTC offset. Any malformed record (not an object, missing or null field, bad or
+    overflowing number, offset-free time, bad bar) raises ValueError."""
     if not isinstance(symbol, str) or not symbol:
         raise ValueError(f"malformed bar: symbol {symbol!r}")
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"malformed bar {symbol}: record is {type(raw).__name__}, not an object")
     try:
-        ts = datetime.fromisoformat(raw["t"]).astimezone(ET)
+        ts = datetime.fromisoformat(raw["t"])
         prices = (float(raw["o"]), float(raw["h"]), float(raw["l"]), float(raw["c"]))
-        return Bar(symbol, ts, *prices, float(raw.get("v", 0)))
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"malformed bar {symbol}: missing or null field {exc}") from None
+        volume = float(raw.get("v", 0))
+    except (KeyError, TypeError, OverflowError) as exc:
+        raise ValueError(f"malformed bar {symbol}: missing, null or overflowing field {exc}") from None
+    if ts.tzinfo is None:  # never guess with the host's timezone
+        raise ValueError(f"malformed bar {symbol}: timestamp {raw['t']!r} has no UTC offset")
+    return Bar(symbol, ts.astimezone(ET), *prices, volume)
 
 
 def _raise_if_error(item: Mapping) -> None:
@@ -142,6 +148,9 @@ def parse_stream_message(message: str | bytes) -> list[Bar]:
     must not kill the stream (and with it every open position's stop tracking)."""
     bars = []
     for item in json.loads(message):
+        if not isinstance(item, Mapping):
+            log.warning("skipping malformed stream record: %r", item)
+            continue
         _raise_if_error(item)
         if item.get("T") != "b":
             continue
