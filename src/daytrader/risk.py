@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 
 from daytrader.market import ET, business_days_back, minutes_since_open, minutes_until_close
-from daytrader.models import AccountSnapshot, Side, Signal
+from daytrader.models import AccountSnapshot, Side, Signal, check
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +30,17 @@ class RiskConfig:
     pdt_equity_threshold: float = 25_000.0
     pdt_max_day_trades: int = 3  # per rolling 5 business days
     excluded_symbols: frozenset[str] = frozenset({"WMT"})
+
+    def __post_init__(self) -> None:
+        check("risk_per_trade_pct", self.risk_per_trade_pct, 0 < self.risk_per_trade_pct <= 100, "in (0, 100]")
+        check("max_position_pct", self.max_position_pct, 0 < self.max_position_pct <= 100, "in (0, 100]")
+        check("max_daily_loss_pct", self.max_daily_loss_pct, 0 < self.max_daily_loss_pct < 100, "in (0, 100)")
+        check("max_open_positions", self.max_open_positions, self.max_open_positions >= 1, ">= 1")
+        check("max_trades_per_day", self.max_trades_per_day, self.max_trades_per_day >= 1, ">= 1")
+        check("no_entry_first_minutes", self.no_entry_first_minutes, self.no_entry_first_minutes >= 0, ">= 0")
+        check("no_entry_last_minutes", self.no_entry_last_minutes, self.no_entry_last_minutes >= 0, ">= 0")
+        check("pdt_equity_threshold", self.pdt_equity_threshold, self.pdt_equity_threshold >= 0, ">= 0")
+        check("pdt_max_day_trades", self.pdt_max_day_trades, self.pdt_max_day_trades >= 0, ">= 0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,11 +78,12 @@ class RiskManager:
         self._entry_days = [d for d in self._entry_days if d >= window_start]
 
     def update_equity(self, equity: float) -> bool:
-        """True only at the moment the daily loss limit trips."""
+        """True only at the moment the daily loss limit trips. Nonfinite equity (bad data
+        slipped through) trips it too: fail closed, never open."""
         if self._halted:
             return False
         floor = self._day_start_equity * (1 - self._config.max_daily_loss_pct / 100)
-        self._halted = equity <= floor
+        self._halted = not math.isfinite(equity) or equity <= floor
         return self._halted
 
     def should_flatten(self, now: datetime) -> bool:
@@ -79,6 +91,8 @@ class RiskManager:
 
     def evaluate(self, signal: Signal, account: AccountSnapshot, now: datetime) -> Decision:
         c = self._config
+        if not math.isfinite(account.equity):
+            return Decision.reject("equity not finite")
         if self._halted:
             return Decision.reject("halted: daily loss limit")
         if signal.symbol in c.excluded_symbols:

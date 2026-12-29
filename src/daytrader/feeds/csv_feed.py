@@ -23,7 +23,12 @@ def load_csv(path: Path) -> list[Bar]:
         missing = set(REQUIRED_COLUMNS) - set(reader.fieldnames or ())
         if missing:
             raise ValueError(f"{path}: missing columns {sorted(missing)}")
-        bars = [_parse(row) for row in reader]
+        bars = []
+        for line, row in enumerate(reader, start=2):  # line 1 is the header
+            try:
+                bars.append(_parse(row))
+            except ValueError as exc:
+                raise ValueError(f"{path}:{line}: {exc}") from None
     bars.sort(key=lambda bar: (bar.ts, bar.symbol))
     return bars
 

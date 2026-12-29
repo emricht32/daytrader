@@ -22,8 +22,8 @@ class Report:
     profit_factor: float
     avg_r: float
     expectancy: float  # average $ per trade
-    max_drawdown: float
-    max_drawdown_pct: float
+    closed_drawdown: float  # peak-to-trough of CLOSED-trade equity; open losses that recover are invisible
+    closed_drawdown_pct: float
 
 
 def summarize(trades: Sequence[Trade], starting_equity: float) -> Report:
@@ -31,7 +31,7 @@ def summarize(trades: Sequence[Trade], starting_equity: float) -> Report:
     count = len(pnls)
     gross_profit = sum(p for p in pnls if p > 0)
     gross_loss = -sum(p for p in pnls if p < 0)
-    drawdown, drawdown_pct = _max_drawdown(pnls, starting_equity)
+    drawdown, drawdown_pct = _closed_drawdown(pnls, starting_equity)
     return Report(
         trades=count,
         win_rate=sum(p > 0 for p in pnls) / count if count else 0.0,
@@ -40,8 +40,8 @@ def summarize(trades: Sequence[Trade], starting_equity: float) -> Report:
         profit_factor=gross_profit / gross_loss if gross_loss else (math.inf if gross_profit else 0.0),
         avg_r=sum(t.r_multiple for t in trades) / count if count else 0.0,
         expectancy=sum(pnls) / count if count else 0.0,
-        max_drawdown=drawdown,
-        max_drawdown_pct=drawdown_pct,
+        closed_drawdown=drawdown,
+        closed_drawdown_pct=drawdown_pct,
     )
 
 
@@ -61,7 +61,7 @@ def format_report(report: Report, rejections: Counter[str] | None = None) -> str
         f"Profit factor   {report.profit_factor:.2f}",
         f"Avg R           {report.avg_r:+.2f}",
         f"Expectancy      ${report.expectancy:,.2f} / trade",
-        f"Max drawdown    ${report.max_drawdown:,.2f} ({report.max_drawdown_pct:.2f}%)",
+        f"Closed-trade DD ${report.closed_drawdown:,.2f} ({report.closed_drawdown_pct:.2f}%)",
     ]
     if rejections:
         lines.append("Risk rejections " + ", ".join(f"{reason}: {n}" for reason, n in rejections.most_common()))
@@ -69,7 +69,7 @@ def format_report(report: Report, rejections: Counter[str] | None = None) -> str
     return "\n".join(lines)
 
 
-def _max_drawdown(pnls: Sequence[float], starting_equity: float) -> tuple[float, float]:
+def _closed_drawdown(pnls: Sequence[float], starting_equity: float) -> tuple[float, float]:
     equity = peak = starting_equity
     worst = worst_pct = 0.0
     for pnl in pnls:

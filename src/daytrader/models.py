@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+
+
+def check(name: str, value: float, ok: bool, rule: str) -> None:
+    """Raise ValueError naming the field unless ``ok`` holds and ``value`` is finite."""
+    if not ok or not math.isfinite(value):
+        raise ValueError(f"{name} must be {rule}, got {value!r}")
 
 
 class Side(Enum):
@@ -18,7 +25,8 @@ class Side(Enum):
 
 @dataclass(frozen=True, slots=True)
 class Bar:
-    """One OHLCV bar. ``ts`` is the bar's *start* time, tz-aware."""
+    """One OHLCV bar. ``ts`` is the bar's *start* time, tz-aware. Invalid prices are
+    rejected here, at ingestion, so a NaN can never reach equity or the loss check."""
 
     symbol: str
     ts: datetime
@@ -27,6 +35,14 @@ class Bar:
     low: float
     close: float
     volume: float = 0.0
+
+    def __post_init__(self) -> None:
+        prices = (self.open, self.high, self.low, self.close)
+        consistent = self.low <= min(self.open, self.close) and self.high >= max(self.open, self.close)
+        if not (all(math.isfinite(p) and p > 0 for p in prices) and consistent):
+            raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: OHLC {prices}")
+        if not (math.isfinite(self.volume) and self.volume >= 0):
+            raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: volume {self.volume!r}")
 
 
 @dataclass(frozen=True, slots=True)

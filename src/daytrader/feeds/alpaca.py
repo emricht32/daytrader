@@ -131,11 +131,17 @@ def _rfc3339(moment: datetime) -> str:
 
 
 def parse_stream_message(message: str | bytes) -> list[Bar]:
+    """Bars from one stream message. An invalid bar is logged and skipped: one bad print
+    must not kill the stream (and with it every open position's stop tracking)."""
     bars = []
     for item in json.loads(message):
         _raise_if_error(item)
-        if item.get("T") == "b":
+        if item.get("T") != "b":
+            continue
+        try:
             bars.append(parse_bar(item["S"], item))
+        except ValueError as exc:
+            log.warning("skipping invalid bar: %s", exc)
     return bars
 
 

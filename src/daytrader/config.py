@@ -1,5 +1,6 @@
-"""Load settings from TOML. Unknown keys are errors: a typo must never silently
-fall back to a default risk limit."""
+"""Load settings from TOML. Unknown keys and wrongly typed values are errors: a typo
+must never silently fall back to a default, or flip, a risk limit. Value ranges are
+checked by each config dataclass itself."""
 
 from __future__ import annotations
 
@@ -53,14 +54,33 @@ def _build[T](cls: type[T], table: dict) -> T:
     names = {f.name for f in fields(cls)}
     _reject_unknown(table, names, cls.__name__)
     hints = typing.get_type_hints(cls)
-    return cls(**{key: _coerce(hints[key], value) for key, value in table.items()})
+    values = {key: _coerce(f"{cls.__name__}.{key}", hints[key], value) for key, value in table.items()}
+    return cls(**values)
 
 
-def _coerce(hint: object, value: object) -> object:
+def _coerce(key: str, hint: object, value: object) -> object:
+    """Strict TOML -> Python. No truthiness, no str->number, no bool-as-int."""
     if hint is time:
-        return time.fromisoformat(str(value))
+        if isinstance(value, time):
+            return value
+        if isinstance(value, str):
+            return time.fromisoformat(value)
+        raise ValueError(f"{key}: expected \"HH:MM\", got {value!r}")
     if typing.get_origin(hint) is frozenset:
-        return frozenset(str(v).upper() for v in value)
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            return frozenset(v.upper() for v in value)
+        raise ValueError(f"{key}: expected an array of strings like [\"AAPL\"], got {value!r}")
+    if hint is bool:
+        ok = isinstance(value, bool)
+    elif hint is int:
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif hint is float:
+        ok = isinstance(value, int | float) and not isinstance(value, bool)
+        value = float(value) if ok else value
+    else:
+        raise TypeError(f"{key}: no TOML coercion for {hint!r}")  # new field type: add a rule
+    if not ok:
+        raise ValueError(f"{key}: expected {hint.__name__}, got {type(value).__name__} {value!r}")
     return value
 
 

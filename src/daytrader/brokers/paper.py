@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from daytrader.models import AccountSnapshot, Bar, BracketOrder, Position, Side, Trade
+from daytrader.models import AccountSnapshot, Bar, BracketOrder, Position, Side, Trade, check
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,6 +13,11 @@ class PaperConfig:
     starting_cash: float = 25_000.0
     slippage_bps: float = 2.0  # paid on every market fill, per side
     commission_per_share: float = 0.0
+
+    def __post_init__(self) -> None:
+        check("starting_cash", self.starting_cash, self.starting_cash > 0, "> 0")
+        check("slippage_bps", self.slippage_bps, self.slippage_bps >= 0, ">= 0")
+        check("commission_per_share", self.commission_per_share, self.commission_per_share >= 0, ">= 0")
 
 
 class PaperBroker:

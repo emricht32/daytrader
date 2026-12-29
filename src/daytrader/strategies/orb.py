@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from daytrader.market import minutes_since_open, trading_day
-from daytrader.models import Bar, Side, Signal
+from daytrader.models import Bar, Side, Signal, check
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +16,12 @@ class OrbConfig:
     reward_risk: float = 2.0  # target distance = reward_risk x stop distance
     min_range_pct: float = 0.2  # skip days where the range is just noise
     max_range_pct: float = 3.0  # skip days where the stop would be miles away
+
+    def __post_init__(self) -> None:
+        check("range_minutes", self.range_minutes, self.range_minutes >= 1, ">= 1")
+        check("reward_risk", self.reward_risk, self.reward_risk > 0, "> 0")
+        check("min_range_pct", self.min_range_pct, 0 <= self.min_range_pct < self.max_range_pct, ">= 0 and < max_range_pct")
+        check("max_range_pct", self.max_range_pct, self.max_range_pct > 0, "> 0")
 
 
 @dataclass(slots=True)

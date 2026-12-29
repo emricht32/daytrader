@@ -21,7 +21,7 @@ def test_summary_stats():
     assert report.net_pnl == pytest.approx(20)
     assert report.profit_factor == pytest.approx(2.0)
     assert report.avg_r == pytest.approx(0.5)
-    assert report.max_drawdown == pytest.approx(20)
+    assert report.closed_drawdown == pytest.approx(20)
 
 
 def test_empty_and_lossless():
