@@ -1,0 +1,29 @@
+# Recheck of HANDOFF_RESOLUTION.md
+
+**Reviewed:** `ae429c1` on `main`. **Result:** 107 tests passed in 4.03 s. The original replays now pass. The fixes are worth keeping, but a late bar can still change a halt decision and an incomplete run can still earn a GO. Keep this paper-only; do not tune the strategy against these results yet. Verification used local fixtures and the local WebSocket suite, not real credentials or Alpaca.
+
+## What passed
+
+- **B1:** An exact duplicate or older 09:44 bar after the 09:45 breakout produces no trade.
+- **B2:** Reversing the two on-time 15:55 bars now gives the same stop gap, −$576.91, and halt. An exit without a later bar is reported as unresolved instead of being booked at an old mark.
+- **B3:** The normal verbose CLI path scopes debug logging to the app. The local socket test passes. Narrow documentation correction: `tests/test_logging.py:61–62` checks the first eight characters of each fake credential, not *any* eight-character fragment. Add a suffix assertion to cover the historical partial-secret case.
+- **B5/R3/N1:** The original two mistyped TOML settings and invalid numeric OHLCV are rejected; current nonfinite equity trips the halt; the drawdown label now says closed-trade DD. See below for narrower validation gaps.
+
+## Findings to address next
+
+| Priority / ID | Evidence | Change and acceptance criterion |
+|---|---|---|
+| High · B2, late held-symbol bar | After the documented TEST entry, deliver OTHER 15:55, OTHER 15:56, TEST 15:55 (gap to $90), TEST 15:56 (recovery to $101.50). Arrival-order replay closes EOD at **−$2.03, no halt**. Sorting the identical bars as CSV does gives **−$576.91, halted**. A later timestamp closes the batch and the gap is then discarded. `src/daytrader/engine.py:66–91`; `feeds/csv_feed.py:32` (under `src/daytrader/`). | Document a lateness deadline and what happens when a held symbol is missing. Do not report a clean risk outcome if an ignored bar made it unknowable. Preserve arrival order for live-parity replays; a sorted CSV alone is not evidence of parity. During total feed silence the last batch waits indefinitely, not “up to a minute”; use a clock for stale-data handling without inventing fills. |
+| High · B1, off-minute input | Repeating the 09:45 breakout with the timestamp changed to **09:45:01** opens a position at **100.5201**, before the minute's close-derived signal was knowable. The engine compares full timestamps and the bar model accepts seconds. `src/daytrader/engine.py:66–74`, `src/daytrader/models.py:39–45`. | Enforce the one-minute bar contract at ingestion (including seconds and microseconds). Add the shifted replay; it must not open a position. |
+| High · B6, expired entry | If no TEST bar follows its morning breakout until 15:55, the pending entry can both **open and stop at 15:55**. Broker processing precedes the flatten check. This is not limited to the one-minute cutoff error in the resolution. `src/daytrader/brokers/paper.py:80–89`, `src/daytrader/engine.py:79–94`. | Enforce eligibility and expiry **before filling entries**, without suppressing protective exits. Test the 15:45 boundary and a morning order whose next bar is at flatten time. |
+| High · reporting | A synthetic run with 100 closed winners and one unresolved holding printed **GO for paper trading**, then warned of the unresolved position. `verdict()` sees only closed trades. `src/daytrader/runner.py:47–56`, `src/daytrader/metrics.py:48–68`, `src/daytrader/cli.py:59–65`. | Make unresolved exposure part of the verdict input. Require **INCOMPLETE**, never GO, in this case; label closed P&L explicitly. |
+| High · R3, malformed live record | The skip handler catches `ValueError` only. A missing close raises `KeyError`; a null close raises `TypeError`. Either escapes the per-bar loop and stops subsequent tracking. `src/daytrader/feeds/alpaca.py:61–69,137–145,181–188`. | Validate required fields per bar. Feed a bad record followed by a good one in the same frame: require the good bar to be delivered while real Alpaca error messages remain errors. |
+| High · B4, deferred | Resume restores closed P&L, not open exposure, paid entry fees, daily baseline or halt. With 50 unresolved shares and a $0.05/share commission, restart erased **$2.50 of already-paid fees** in addition to the open mark. `src/daytrader/runner.py:36–44`; `README.md:41–45` still says a restart cannot reset limits. | Until state recovery is implemented, refuse new entries on an unreconciled resume and correct the README. Require a halted day to stay halted and an unresolved position and its fees never to disappear silently. |
+
+## Smaller corrections
+
+- **B5:** `flatten_at = "15:55-05:00"` parses as an offset-aware time but runtime compares it with a naive ET wall time. Reject offset-bearing settings at startup (`src/daytrader/config.py:63–83`, `src/daytrader/risk.py:89–90`).
+- **R3:** `start_day()` accepts a nonfinite baseline. If the next equity is finite, the loss comparison against a NaN floor fails open. Validate the baseline as well as each update (`src/daytrader/risk.py:73–87`).
+- **Journal isolation:** Explicitly pointing a backtest at the paper journal can inflate or reduce the next resumed account and consume quota. Reject a journal mode mismatch or isolate runs (`src/daytrader/runner.py:40–50`, `src/daytrader/journal.py:86–92`).
+- **Exit audit:** An EOD exit already pending can be journaled at shutdown as “exit requested (end_of_data).” Record the original request reason separately from the run-end reason (`src/daytrader/engine.py:52–63`, `src/daytrader/brokers/paper.py:67–73`).
+- **Still deferred, not resolved:** B7 (approvals consume quota), R1 (incomplete opening range) and R2 (touch fills and signal-price risk). No new claim of profitability or real-feed validation.

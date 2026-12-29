@@ -59,4 +59,14 @@ def test_logs_never_contain_credentials(monkeypatch, restore_logging, verbose):
     assert bar.symbol == "AAPL"
     assert "streaming 1 symbols" in logged  # application diagnostics still visible
     for credential in (KEY_ID, SECRET):
-        assert credential[:8] not in logged, f"credential fragment in logs:\n{logged}"
+        # Every 8-char window, not just the prefix: the original leak exposed the secret's SUFFIX.
+        fragments = {credential[i : i + 8] for i in range(len(credential) - 7)}
+        leaked = sorted(fragment for fragment in fragments if fragment in logged)
+        assert not leaked, f"credential fragments {leaked} in logs:\n{logged}"
+
+
+def test_fragment_check_catches_a_suffix_leak():
+    """Guard the guard: the assertion above must fire on the historical partial-secret leak."""
+    logged = f"> TEXT '{{\"secret\": \"...{SECRET[-20:]}\"}}'"
+    fragments = {SECRET[i : i + 8] for i in range(len(SECRET) - 7)}
+    assert any(fragment in logged for fragment in fragments)
