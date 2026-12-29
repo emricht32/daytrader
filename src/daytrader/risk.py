@@ -62,22 +62,35 @@ class RiskManager:
         self._day: date | None = None
         self._day_start_equity = 0.0
         self._halted = False
+        self._saved_session: tuple[date, float, bool] | None = None
         self._entry_days: list[date] = []  # every entry is a day trade: we always flatten by the close
 
     @property
     def halted(self) -> bool:
         return self._halted
 
+    @property
+    def day_start_equity(self) -> float:
+        return self._day_start_equity
+
     def restore_entries(self, days: Iterable[date]) -> None:
         """Reload past entries (from the journal) so a restart can't reset the PDT or per-day limits."""
         self._entry_days.extend(days)
 
+    def restore_session(self, day: date, start_equity: float, halted: bool) -> None:
+        """A restart on ``day`` keeps that day's original baseline and halt state, so it
+        can't buy a fresh daily loss allowance."""
+        self._saved_session = (day, start_equity, halted)
+
     def start_day(self, day: date, equity: float) -> None:
         """A nonfinite or nonpositive baseline would make every loss check fail open
         (NaN compares False), so the day starts halted instead."""
+        halted = False
+        if self._saved_session is not None and self._saved_session[0] == day:
+            _, equity, halted = self._saved_session
         self._day = day
         self._day_start_equity = equity
-        self._halted = not (math.isfinite(equity) and equity > 0)
+        self._halted = halted or not (math.isfinite(equity) and equity > 0)
         window_start = business_days_back(day, 4)  # 5 business days including today
         self._entry_days = [d for d in self._entry_days if d >= window_start]
 

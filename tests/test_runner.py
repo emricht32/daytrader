@@ -11,7 +11,9 @@ from daytrader.feeds import load_csv, save_csv, synthetic_bars
 from daytrader.journal import Journal
 from daytrader.runner import build_engine, run_live
 
+from helpers import MONDAY, make_bar, minutes
 from test_engine import stopped_out_day
+from test_replays import AFTER_ENTRY, TEST_1555, breakout
 
 
 class ListFeed:
@@ -80,6 +82,51 @@ def test_resume_restores_equity_and_entry_history(tmp_path):
         resumed = build_engine(Settings(), journal, resume=True)
         resumed.run(stopped_out_day())  # same day again: strategy re-fires, risk sees 2 entries today
         assert resumed.trades[0].qty < first.trades[0].qty  # sized off the smaller equity
+
+
+def test_next_day_resume_gets_a_fresh_baseline_after_a_halt(tmp_path):
+    path = tmp_path / "paper.db"
+    with Journal(path) as journal:  # Monday ends halted
+        monday = build_engine(Settings(), journal, resume=True)
+        monday.run(breakout() + [AFTER_ENTRY, TEST_1555])
+        assert monday._risk.halted
+    tuesday = MONDAY + timedelta(days=1)
+    with Journal(path) as journal:
+        resumed = build_engine(Settings(), journal, resume=True)
+        resumed.run([make_bar(m, 100, 101, 99, 100, day=tuesday) for m in minutes("09:30", "09:35")])
+        assert not resumed._risk.halted
+        assert journal.last_session()[0] == tuesday
+
+
+def test_leftover_position_exits_at_the_next_days_first_bar(tmp_path):
+    path = tmp_path / "paper.db"
+    with Journal(path) as journal:
+        build_engine(Settings(), journal, resume=True).run(breakout() + [AFTER_ENTRY])  # left unresolved
+    tuesday = MONDAY + timedelta(days=1)
+    with Journal(path) as journal:
+        resumed = build_engine(Settings(), journal, resume=True)
+        resumed.run([make_bar("09:30", 103, 103.5, 102.5, 103, day=tuesday)])
+        (trade,) = resumed.trades
+        assert (trade.closed_at.date(), trade.exit_reason) == (tuesday, "end_of_data")
+        assert journal.open_positions() == [] and resumed.unresolved == []
+
+
+def test_a_position_is_never_both_closed_and_open_in_the_journal(tmp_path):
+    held_then_stopped = breakout() + [
+        AFTER_ENTRY,  # 09:46 entry fills, held
+        make_bar("09:47", 101.5, 101.6, 98.5, 98.8),  # stop hit
+        make_bar("09:48", 99, 99, 99, 99),  # closes the 09:47 minute
+    ]
+    seen_open = False
+    with Journal(tmp_path / "paper.db") as journal:
+        engine = build_engine(Settings(), journal, resume=True)
+        for bar in held_then_stopped:
+            engine.on_bar(bar)
+            open_symbols = {p.symbol for p in journal.open_positions()}
+            closed_symbols = {t["symbol"] for t in journal.trades()}
+            assert not open_symbols & closed_symbols
+            seen_open |= bool(open_symbols)
+        assert seen_open and len(journal.trades()) == 1 and journal.open_positions() == []
 
 
 def test_csv_round_trip(tmp_path):

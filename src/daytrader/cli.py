@@ -79,7 +79,7 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
 
     feed = BarStream(Credentials.from_env(), _symbols(args.symbols), feed=args.feed)
     journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
-    with Journal(journal_path) as journal:
+    with Journal(journal_path, mode="paper") as journal:
         engine = build_engine(settings, journal, resume=True)
         log.info("paper trading %s; Ctrl-C to stop", args.symbols)
         try:
@@ -87,10 +87,10 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
         except KeyboardInterrupt:
             pass
         session_pnl = sum(trade.pnl for trade in engine.trades)
-        print(f"\nsession: {len(engine.trades)} trades, P&L ${session_pnl:+,.2f}, journal {journal_path}")
+        print(f"\nsession: {len(engine.trades)} closed trades, closed P&L ${session_pnl:+,.2f}, journal {journal_path}")
         if engine.unresolved:
             print(f"UNRESOLVED: {', '.join(engine.unresolved)} still open with no bar to exit on; "
-                  "journaled, NOT counted in P&L or carried over on restart")
+                  "saved in the journal, exits on its first bar when you restart")
 
 
 def _symbols(text: str) -> list[str]:

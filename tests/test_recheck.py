@@ -147,7 +147,6 @@ def test_real_alpaca_errors_still_raise():  # guard (passes today)
 # -- High: B4, restart must not erase risk state, positions or fees --------------------------
 
 
-@xfail
 def test_restart_after_a_halt_stays_halted(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path) as journal:
@@ -160,7 +159,6 @@ def test_restart_after_a_halt_stays_halted(tmp_path):
         assert again.trades == [] and again.rejections["halted: daily loss limit"] == 1
 
 
-@xfail
 def test_unresolved_position_and_its_paid_fees_survive_a_restart(tmp_path):
     path = tmp_path / "paper.db"
     settings = Settings(paper=PaperConfig(commission_per_share=0.05))
@@ -174,7 +172,6 @@ def test_unresolved_position_and_its_paid_fees_survive_a_restart(tmp_path):
         assert journal.realized_pnl() == pytest.approx(trade.pnl)  # both fees counted, once
 
 
-@xfail
 def test_position_survives_a_crash_without_finish(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path) as journal:
@@ -187,7 +184,6 @@ def test_position_survives_a_crash_without_finish(tmp_path):
         assert resumed.unresolved == ["TEST"]
 
 
-@xfail
 def test_canceled_entry_does_not_consume_quota_after_restart(tmp_path):  # B7
     path = tmp_path / "paper.db"
     with Journal(path) as journal:
@@ -214,7 +210,6 @@ def test_nonfinite_day_baseline_fails_closed():
     assert risk.halted
 
 
-@xfail
 def test_backtest_refuses_a_paper_journal(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path, mode="paper"):

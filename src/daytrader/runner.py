@@ -36,18 +36,24 @@ class BacktestResult:
 
 
 def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) -> Engine:
-    """``resume`` carries paper equity, PDT history and today's trade count over from the
-    journal, so restarting the bot can't reset your risk limits."""
-    paper, risk = settings.paper, RiskManager(settings.risk)
+    """``resume`` rebuilds the session from the journal so a restart can't reset risk or
+    lose exposure: closed P&L, open positions (with their pending exits and the entry fees
+    already paid), executed-entry history (PDT, trades per day) and the latest day's
+    baseline and halt state."""
+    paper, risk, positions = settings.paper, RiskManager(settings.risk), []
     if resume:
-        paper = replace(paper, starting_cash=paper.starting_cash + journal.realized_pnl())
+        positions = journal.open_positions()
+        paid_entry_fees = sum(p.entry_commission for p in positions)
+        paper = replace(paper, starting_cash=paper.starting_cash + journal.realized_pnl() - paid_entry_fees)
         risk.restore_entries(journal.entry_days())
-        log.info("resumed from journal: paper equity %.2f", paper.starting_cash)
-    return Engine(OpeningRangeBreakout(settings.orb), risk, PaperBroker(paper), journal)
+        if (session := journal.last_session()) is not None:
+            risk.restore_session(*session)
+        log.info("resumed from journal: cash %.2f, %d open position(s)", paper.starting_cash, len(positions))
+    return Engine(OpeningRangeBreakout(settings.orb), risk, PaperBroker(paper, positions), journal)
 
 
 def run_backtest(settings: Settings, bars: Iterable[Bar], journal_path: str | Path = MEMORY) -> BacktestResult:
-    with Journal(journal_path) as journal:
+    with Journal(journal_path, mode="backtest") as journal:
         engine = build_engine(settings, journal)
         engine.run(bars)
     return BacktestResult(

@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta
 from daytrader.brokers.base import BarDriven, Broker
 from daytrader.journal import Journal
 from daytrader.market import trading_day
-from daytrader.models import Bar, BracketOrder, Side, Signal, Trade
+from daytrader.models import Bar, BracketOrder, Position, Side, Signal, Trade
 from daytrader.risk import Decision, RiskManager
 from daytrader.strategies.base import Strategy
 
@@ -63,6 +63,7 @@ class Engine:
         self.ignored_bars = 0
         self.late_held_bars = 0  # ignored late bars of held symbols: outcome unknowable
         self.unresolved: list[str] = []  # symbols still open when the run ended
+        self._checkpointed = _position_key(broker.positions())  # restored positions are already saved
 
     def run(self, bars: Iterable[Bar]) -> None:
         for bar in bars:
@@ -95,10 +96,11 @@ class Engine:
         if self._decided_at is None:
             return
         self._flatten(reason)
+        self._collect(force=True)  # persist final marks: a restart resumes these positions
         positions = sorted(self._broker.positions(), key=lambda p: p.symbol)
         self.unresolved = [p.symbol for p in positions]
         for p in positions:
-            detail = f"{p.symbol} x{p.qty}: exit requested ({p.exit_requested}), not filled by run end ({reason})"
+            detail = f"{p.symbol} x{p.qty}: exit requested ({p.exit_requested}), not filled by run end ({reason}); resumes on restart"
             log.warning("UNRESOLVED %s", detail)
             self._journal.record_event(self._decided_at, "unresolved", detail)
 
@@ -127,6 +129,7 @@ class Engine:
         if self._risk.update_equity(equity):
             log.warning("HALT daily loss limit hit, equity %.2f", equity)
             self._journal.record_event(self._decided_at, "halt", f"daily loss limit hit, equity {equity:.2f}")
+            self._journal.save_session(self._day, self._risk.day_start_equity, halted=True)
             self._flatten("daily_loss_limit")
         if self._risk.should_flatten(self._decided_at):
             self._flatten("eod")
@@ -176,6 +179,7 @@ class Engine:
             self._flatten("missed_eod")  # safety net: exits fill at today's first bars, never backdated
         self._day = day
         self._risk.start_day(day, self._broker.account().equity)
+        self._journal.save_session(day, self._risk.day_start_equity, self._risk.halted)
 
     def _flatten(self, reason: str) -> None:
         if self._broker.flatten_all(reason):
@@ -183,19 +187,30 @@ class Engine:
             self._journal.record_event(self._decided_at, "flatten", reason)
         self._collect()
 
-    def _collect(self) -> None:
+    def _collect(self, *, force: bool = False) -> None:
         for order, reason in self._broker.drain_canceled_entries():
             self._risk.release_entry(trading_day(order.placed_at or self._decided_at))
             log.info("CANCELED entry %s x%d (%s)", order.symbol, order.qty, reason)
             self._journal.record_event(self._decided_at, "entry_canceled", f"{order.symbol} x{order.qty}: {reason}")
-        for trade in self._broker.drain_closed_trades():
+        trades = self._broker.drain_closed_trades()
+        for trade in trades:
             log.info(
                 "CLOSED %s %s x%d %.2f -> %.2f (%s) P&L %+.2f (%+.2fR)",
                 trade.symbol, trade.side.name, trade.qty, trade.entry_price, trade.exit_price,
                 trade.exit_reason, trade.pnl, trade.r_multiple,
             )
             self.trades.append(trade)
-            self._journal.record_trade(trade)
+        # Checkpoint when trades closed or the position set / exit requests changed. Marks
+        # alone don't trigger a write: after a crash, a mark is at worst one change stale.
+        positions = self._broker.positions()
+        key = _position_key(positions)
+        if trades or force or key != self._checkpointed:
+            self._journal.checkpoint(trades, positions)
+            self._checkpointed = key
+
+
+def _position_key(positions: Iterable[Position]) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted((p.symbol, p.exit_requested or "") for p in positions))
 
 
 def _outcome(signal: Signal, decision: Decision) -> str:
