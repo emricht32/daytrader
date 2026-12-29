@@ -7,6 +7,7 @@ import asyncio
 import logging
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from typing import TextIO
 
 from daytrader.config import Settings, load_dotenv, load_settings
 from daytrader.feeds import load_csv, save_csv, synthetic_bars
@@ -16,15 +17,12 @@ from daytrader.metrics import format_report
 from daytrader.runner import build_engine, run_backtest, run_live
 
 PAPER_JOURNAL = Path("data/paper.db")
+log = logging.getLogger(__name__)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO if args.command == "paper" else logging.WARNING,
-        format="%(asctime)s %(levelname)-7s %(message)s",
-        datefmt="%H:%M:%S",
-    )
+    configure_logging(verbose=args.verbose, command=args.command)
     load_dotenv(Path(".env"))
     settings = load_settings(args.config)
     try:
@@ -33,6 +31,21 @@ def main(argv: list[str] | None = None) -> None:
         if args.verbose:
             raise
         raise SystemExit(f"error: {exc}") from None
+
+
+def configure_logging(*, verbose: bool, command: str, stream: TextIO | None = None) -> None:
+    """-v raises only OUR loggers to DEBUG. Third-party DEBUG output is never enabled: the
+    websockets library logs raw frames, and the Alpaca auth frame carries the key and secret."""
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(asctime)s %(levelname)-7s %(message)s",
+        datefmt="%H:%M:%S",
+        stream=stream,
+        force=True,
+    )
+    app_level = logging.DEBUG if verbose else logging.INFO if command == "paper" else logging.WARNING
+    logging.getLogger("daytrader").setLevel(app_level)
+    logging.getLogger("websockets").setLevel(logging.WARNING)
 
 
 def _backtest(args: argparse.Namespace, settings: Settings) -> None:
@@ -64,7 +77,7 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
     journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
     with Journal(journal_path) as journal:
         engine = build_engine(settings, journal, resume=True)
-        logging.info("paper trading %s; Ctrl-C to stop (open paper positions get flattened)", args.symbols)
+        log.info("paper trading %s; Ctrl-C to stop (open paper positions get flattened)", args.symbols)
         try:
             asyncio.run(run_live(engine, feed))
         except KeyboardInterrupt:
