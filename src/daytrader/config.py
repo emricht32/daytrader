@@ -13,14 +13,29 @@ from pathlib import Path
 
 from daytrader.brokers.paper import PaperConfig
 from daytrader.risk import RiskConfig
-from daytrader.strategies.orb import OrbConfig
+from daytrader.strategies import STRATEGIES, OrbConfig
 
 
 @dataclass(frozen=True, slots=True)
 class Settings:
+    """One field per ``STRATEGIES`` key holds that strategy's settings; ``strategy`` names
+    the one that runs."""
+
     paper: PaperConfig = field(default_factory=PaperConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
+    strategy: str = "orb"
     orb: OrbConfig = field(default_factory=OrbConfig)
+
+    def __post_init__(self) -> None:
+        if self.strategy not in STRATEGIES:
+            raise ValueError(f"strategy: expected one of {sorted(STRATEGIES)}, got {self.strategy!r}")
+
+    @property
+    def active_config(self) -> object:
+        return getattr(self, self.strategy)
+
+    def with_active_config(self, config: object) -> Settings:
+        return replace(self, **{self.strategy: config})
 
 
 def load_settings(path: Path | None) -> Settings:
@@ -30,11 +45,12 @@ def load_settings(path: Path | None) -> Settings:
         raw = tomllib.load(handle)
     _reject_unknown(raw, {"paper", "risk", "strategy"}, str(path))
     strategy = raw.get("strategy", {})
-    _reject_unknown(strategy, {"orb"}, "[strategy]")
+    _reject_unknown(strategy, {"name", *STRATEGIES}, "[strategy]")
     return Settings(
         paper=_build(PaperConfig, raw.get("paper", {})),
         risk=_build(RiskConfig, raw.get("risk", {})),
-        orb=_build(OrbConfig, strategy.get("orb", {})),
+        strategy=_coerce("[strategy].name", str, strategy.get("name", "orb")),
+        **{name: _build(spec.config, strategy.get(name, {})) for name, spec in STRATEGIES.items()},
     )
 
 
@@ -76,6 +92,8 @@ def _coerce(key: str, hint: object, value: object) -> object:
         raise ValueError(f"{key}: expected an array of strings like [\"AAPL\"], got {value!r}")
     if hint is bool:
         ok = isinstance(value, bool)
+    elif hint is str:
+        ok = isinstance(value, str)
     elif hint is int:
         ok = isinstance(value, int) and not isinstance(value, bool)
     elif hint is float:

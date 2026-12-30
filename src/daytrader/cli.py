@@ -71,7 +71,7 @@ def _walkforward(args: argparse.Namespace, settings: Settings) -> None:
     from daytrader.walkforward import format_walk_forward, parse_grid, walk_forward
 
     result = walk_forward(
-        settings, load_csv(args.csv), parse_grid(args.grid, settings.orb),
+        settings, load_csv(args.csv), parse_grid(args.grid, settings.active_config),
         train_days=args.train_days, test_days=args.test_days, min_train_trades=args.min_train_trades,
     )
     print(format_walk_forward(result))
@@ -139,7 +139,7 @@ def _parser() -> argparse.ArgumentParser:
     walkforward.add_argument("--min-train-trades", type=int, default=20, help="ignore settings with fewer training trades")
     walkforward.add_argument(
         "--grid", action="append", default=[], metavar="NAME=V1,V2",
-        help="[strategy.orb] values to try, repeatable, e.g. --grid range_minutes=5,15,30",
+        help="values to try for the active [strategy.<name>], repeatable, e.g. --grid range_minutes=5,15,30",
     )
     walkforward.set_defaults(handler=_walkforward)
 

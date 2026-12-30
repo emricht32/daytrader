@@ -151,8 +151,11 @@ class RiskManager:
         if self._pdt_blocked(account.equity):
             return Decision.reject("PDT limit")
         limit = signal.entry + signal.side.sign * c.entry_limit_r * signal.risk_per_share
-        loss_per_share = abs(limit - signal.stop) + 2 * account.fee_per_share  # round-trip fees are known up front
-        qty = self._size(limit, loss_per_share, account.equity)
+        if signal.size_pct is not None:  # equal-dollar: the stop only protects, it doesn't size
+            qty = math.floor(account.equity * min(signal.size_pct, c.max_position_pct) / 100 / limit)
+        else:
+            loss_per_share = abs(limit - signal.stop) + 2 * account.fee_per_share  # round-trip fees are known up front
+            qty = self._size(limit, loss_per_share, account.equity)
         if qty < 1:
             return Decision.reject("size rounds to 0 shares")
         return Decision(approved=True, qty=qty, entry_limit=limit)

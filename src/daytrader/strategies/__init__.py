@@ -1,6 +1,29 @@
-"""Strategies turn bars into Signals. No I/O, no broker access, no LLM calls."""
+"""Strategies turn bars into Signals. No I/O, no broker access, no LLM calls.
 
-from daytrader.strategies.base import Strategy
+``STRATEGIES`` names every strategy the bot can run: ``[strategy] name = "<key>"`` in the
+TOML picks one, and ``[strategy.<key>]`` holds its settings (a ``Settings`` field of the
+same name). ``build(config, excluded)`` makes a fresh instance; ``excluded`` is the risk
+layer's never-trade list, so ranking strategies don't waste a slot on a name risk rejects.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from daytrader.strategies.base import PerSymbol, Strategy
 from daytrader.strategies.orb import OpeningRangeBreakout, OrbConfig
 
-__all__ = ["OpeningRangeBreakout", "OrbConfig", "Strategy"]
+
+@dataclass(frozen=True, slots=True)
+class StrategySpec:
+    config: type
+    build: Callable[[Any, frozenset[str]], Strategy]
+
+
+STRATEGIES: dict[str, StrategySpec] = {
+    "orb": StrategySpec(OrbConfig, lambda config, excluded: OpeningRangeBreakout(config)),
+}
+
+__all__ = ["STRATEGIES", "OpeningRangeBreakout", "OrbConfig", "PerSymbol", "Strategy", "StrategySpec"]

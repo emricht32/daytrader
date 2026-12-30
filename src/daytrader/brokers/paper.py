@@ -84,10 +84,14 @@ class PaperBroker:
 
     def flatten_all(self, reason: str, at: datetime) -> int:
         canceled = self.cancel_entries(reason)
-        requested = [p for p in self._positions.values() if p.exit_requested is None]
-        for position in requested:  # first reason wins: the audit trail keeps WHY it was asked
-            self._positions[position.symbol] = replace(position, exit_requested=reason, exit_requested_at=at)
-        return canceled + len(requested)
+        return canceled + sum(self.request_exit(symbol, reason, at) for symbol in list(self._positions))
+
+    def request_exit(self, symbol: str, reason: str, at: datetime) -> bool:
+        position = self._positions.get(symbol)
+        if position is None or position.exit_requested is not None:
+            return False  # first reason wins: the audit trail keeps WHY it was asked
+        self._positions[symbol] = replace(position, exit_requested=reason, exit_requested_at=at)
+        return True
 
     def drain_closed_trades(self) -> list[Trade]:
         closed, self._closed = self._closed, []
@@ -159,6 +163,7 @@ class PaperBroker:
             mark=bar.close,
             entry_commission=commission,
             marked_at=bar.end,
+            exit_at=order.exit_at,
         )
 
     def _close(self, position: Position, price: float, ts: datetime, reason: str, *, market: bool) -> None:

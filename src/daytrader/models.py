@@ -55,7 +55,12 @@ class Bar:
 
 @dataclass(frozen=True, slots=True)
 class Signal:
-    """A strategy's trade idea. Risk decides whether (and how big) it happens."""
+    """A strategy's trade idea. Risk decides whether (and how big) it happens.
+
+    ``stop`` always protects the position at the broker. ``target`` may be ``no_target(side)``
+    (no take-profit). ``exit_at``: a scheduled market exit, filled at the first bar starting
+    at or after it. ``size_pct``: size as this % of equity in notional (equal-dollar
+    strategies) instead of from the stop distance; ``stop`` is then only a protective stop."""
 
     symbol: str
     side: Side
@@ -63,6 +68,8 @@ class Signal:
     stop: float
     target: float
     reason: str = ""
+    exit_at: datetime | None = None
+    size_pct: float | None = None
 
     def __post_init__(self) -> None:
         sign = self.side.sign
@@ -70,17 +77,24 @@ class Signal:
             raise ValueError(f"stop {self.stop} is on the wrong side of entry {self.entry} for {self.side.name}")
         if (self.target - self.entry) * sign <= 0:
             raise ValueError(f"target {self.target} is on the wrong side of entry {self.entry} for {self.side.name}")
+        if self.size_pct is not None:
+            check("size_pct", self.size_pct, 0 < self.size_pct <= 100, "in (0, 100]")
 
     @property
     def risk_per_share(self) -> float:
         return abs(self.entry - self.stop)
 
 
+def no_target(side: Side) -> float:
+    """A take-profit no price can reach: every 'traded through it' comparison is False."""
+    return side.sign * math.inf
+
+
 @dataclass(frozen=True, slots=True)
 class BracketOrder:
     """Entry plus a protective stop and a take-profit limit (one-cancels-other). The entry
     is a limit at ``limit`` (None: market). It may only fill on a bar starting before
-    ``expires_at`` (None: no expiry)."""
+    ``expires_at`` (None: no expiry). ``exit_at``: scheduled market exit once filled."""
 
     symbol: str
     side: Side
@@ -91,6 +105,7 @@ class BracketOrder:
     placed_at: datetime | None = None
     expires_at: datetime | None = None
     limit: float | None = None
+    exit_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +126,7 @@ class Position:
     exit_requested: str | None = None
     exit_requested_at: datetime | None = None
     marked_at: datetime | None = None  # end of the bar whose close is ``mark`` (None: unknown)
+    exit_at: datetime | None = None  # scheduled market exit (None: only stop, target, EOD)
 
     @property
     def unrealized(self) -> float:

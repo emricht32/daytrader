@@ -19,7 +19,7 @@ from daytrader.journal import MEMORY, Journal
 from daytrader.metrics import Report, summarize
 from daytrader.models import Bar, Trade
 from daytrader.risk import RiskManager
-from daytrader.strategies.orb import OpeningRangeBreakout
+from daytrader.strategies import STRATEGIES
 
 log = logging.getLogger(__name__)
 
@@ -56,9 +56,8 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
             "resumed from journal: cash %.2f, %d open position(s)%s",
             paper.starting_cash, len(positions), ", PAUSED (no new entries)" if risk.paused else "",
         )
-    return Engine(
-        OpeningRangeBreakout(settings.orb), risk, PaperBroker(paper, positions), journal, resume_from=resume_from
-    )
+    strategy = STRATEGIES[settings.strategy].build(settings.active_config, settings.risk.excluded_symbols)
+    return Engine(strategy, risk, PaperBroker(paper, positions), journal, resume_from=resume_from)
 
 
 def run_backtest(

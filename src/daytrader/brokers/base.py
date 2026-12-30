@@ -32,6 +32,11 @@ class Broker(Protocol):
         requested."""
         ...
 
+    def request_exit(self, symbol: str, reason: str, at: datetime) -> bool:
+        """A market exit for one open position, filled like ``flatten_all``'s (first bar
+        starting at or after ``at``). Idempotent; True if newly requested."""
+        ...
+
     def drain_closed_trades(self) -> list[Trade]:
         """Round trips closed since the last call."""
         ...

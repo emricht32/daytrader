@@ -14,6 +14,7 @@ and ``queued_commands`` are observed separately (lock file, inbox).
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -167,7 +168,9 @@ def _pending(journal_path: str | Path) -> list:
 def _position(p: Position) -> dict:
     return {
         "symbol": p.symbol, "side": p.side.name, "qty": p.qty,
-        "entry": _price(p.entry_price), "stop": _price(p.stop), "target": _price(p.target), "mark": _price(p.mark),
+        "entry": _price(p.entry_price), "stop": _price(p.stop), "mark": _price(p.mark),
+        "target": _price(p.target) if math.isfinite(p.target) else None,  # None: no take-profit
+        "exit_at": _et(p.exit_at),
         "mark_at": _et(p.marked_at),
         "unrealized": _money(p.unrealized), "exit_requested": p.exit_requested,
     }

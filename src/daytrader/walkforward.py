@@ -21,7 +21,7 @@ import itertools
 import tomllib
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, fields
 from datetime import date
 from functools import partial
 
@@ -31,7 +31,6 @@ from daytrader.market import trading_day
 from daytrader.metrics import Report, format_report, summarize, verdict
 from daytrader.models import Bar
 from daytrader.runner import BacktestResult, run_backtest
-from daytrader.strategies.orb import OrbConfig
 
 Backtest = Callable[[Settings, list[Bar]], BacktestResult]
 
@@ -45,7 +44,7 @@ class Window:
 @dataclass(frozen=True, slots=True)
 class WindowResult:
     window: Window
-    chosen: OrbConfig | None  # None: no grid point had enough training trades, so no trading
+    chosen: object | None  # the active strategy's config; None: no grid point had enough training trades, so no trading
     train: Report | None
     test: Report | None
 
@@ -76,7 +75,7 @@ def windows(days: Sequence[date], *, train_days: int, test_days: int) -> list[Wi
 def walk_forward(
     settings: Settings,
     bars: Sequence[Bar],
-    grid: Sequence[OrbConfig],
+    grid: Sequence[object],
     *,
     train_days: int,
     test_days: int,
@@ -93,13 +92,13 @@ def walk_forward(
         train_backtest = backtest or run_backtest
         test_backtest = backtest or partial(run_backtest, account=account)
 
-        def run(orb: OrbConfig, days: tuple[date, ...], run_one: Backtest) -> BacktestResult:
-            return run_one(replace(settings, orb=orb), [bar for day in days for bar in by_day[day]])
+        def run(config: object, days: tuple[date, ...], run_one: Backtest) -> BacktestResult:
+            return run_one(settings.with_active_config(config), [bar for day in days for bar in by_day[day]])
 
         results, test_trades, unresolved, late = [], [], 0, 0
         for window in windows(sorted(by_day), train_days=train_days, test_days=test_days):
-            scored = [(run(orb, window.train, train_backtest).report, orb) for orb in grid]
-            eligible = [(r, orb) for r, orb in scored if r.trades >= min_train_trades and not _incomplete(r)]
+            scored = [(run(config, window.train, train_backtest).report, config) for config in grid]
+            eligible = [(r, config) for r, config in scored if r.trades >= min_train_trades and not _incomplete(r)]
             if not eligible:
                 results.append(WindowResult(window, None, None, None))
                 continue
@@ -113,7 +112,7 @@ def walk_forward(
     return WalkForwardResult(tuple(results), report, _varied(grid), min_train_trades)
 
 
-def parse_grid(specs: Sequence[str], base: OrbConfig) -> list[OrbConfig]:
+def parse_grid[T](specs: Sequence[str], base: T) -> list[T]:
     """``["range_minutes=5,15", "reward_risk=2,3"]`` -> every combination on top of
     ``base``, checked like the TOML config. No specs -> just ``base``."""
     axes: dict[str, list[object]] = {}
@@ -158,9 +157,9 @@ def _incomplete(report: Report) -> bool:
     return bool(report.unresolved or report.late_held_bars)
 
 
-def _varied(grid: Sequence[OrbConfig]) -> tuple[str, ...]:
-    return tuple(f.name for f in fields(OrbConfig) if len({getattr(g, f.name) for g in grid}) > 1)
+def _varied(grid: Sequence[object]) -> tuple[str, ...]:
+    return tuple(f.name for f in fields(grid[0]) if len({getattr(g, f.name) for g in grid}) > 1)
 
 
-def _describe(orb: OrbConfig, varied: tuple[str, ...]) -> str:
-    return " ".join(f"{name}={getattr(orb, name)}" for name in varied) or "configured settings"
+def _describe(config: object, varied: tuple[str, ...]) -> str:
+    return " ".join(f"{name}={getattr(config, name)}" for name in varied) or "configured settings"

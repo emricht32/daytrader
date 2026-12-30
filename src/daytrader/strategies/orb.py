@@ -8,6 +8,7 @@ from datetime import date
 
 from daytrader.market import minutes_since_open, trading_day
 from daytrader.models import Bar, Side, Signal, check
+from daytrader.strategies.base import PerSymbol
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +34,7 @@ class _DayState:
     done: bool = False
 
 
-class OpeningRangeBreakout:
+class OpeningRangeBreakout(PerSymbol):
     """One signal per symbol per day. Stop is the opposite side of the range. A range with
     any minute missing (late start, data gap) is not traded that day."""
 

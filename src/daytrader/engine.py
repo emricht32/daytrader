@@ -12,9 +12,9 @@ on the order bars arrive in:
    clock pass minute end + grace. ``finish`` closes everything.
 3. A closing minute runs at its DECISION time, the minute's end (bar start + 1 minute):
    exits already due before the minute's open (missed EOD, halt, an EOD time that fell in
-   a gap with no bars) are requested -> every symbol's fills (sorted by symbol) ->
-   portfolio checks (daily loss halt, EOD flatten) on fresh marks -> strategy signals
-   (sorted by symbol).
+   a gap with no bars) and scheduled exits due by the decision time are requested -> every
+   symbol's fills (sorted by symbol) -> portfolio checks (daily loss halt, EOD flatten) on
+   fresh marks -> the strategy sees the whole minute's bars and returns its signals.
 4. A bar for an already-closed minute, or a second bar for a symbol in an open minute, is
    ignored and journaled. If an ignored late bar belonged to a HELD symbol, the outcome it
    could have changed is unknowable: it's counted in ``late_held_bars`` and the run is
@@ -179,6 +179,7 @@ class Engine:
             self._flatten("halted", at=minute)
         if self._risk.should_flatten(minute):  # EOD came due in a gap with no bars: exit at this open
             self._flatten("eod", at=self._risk.flatten_time(self._day))
+        self._request_scheduled_exits()
         if isinstance(self._broker, BarDriven):
             for bar in bars:
                 self._broker.process_bar(bar)
@@ -195,10 +196,8 @@ class Engine:
             self._flatten("eod")
             return
 
-        for bar in bars:
-            signal = self._strategy.on_bar(bar)
-            if signal is not None:
-                self._handle(signal)
+        for signal in self._strategy.on_minute(bars):
+            self._handle(signal)
 
     def _ignore_late(self, bar: Bar) -> None:
         kind = self._exposure.classify(bar)
@@ -233,10 +232,20 @@ class Engine:
             BracketOrder(
                 signal.symbol, signal.side, decision.qty, signal.stop, signal.target, signal.reason,
                 placed_at=self._decided_at, expires_at=self._risk.entry_expiry(self._decided_at),
-                limit=decision.entry_limit,
+                limit=decision.entry_limit, exit_at=signal.exit_at,
             )
         )
         self._risk.record_entry(trading_day(self._decided_at))
+
+    def _request_scheduled_exits(self) -> None:
+        """Positions whose scheduled exit is due by this minute's decision time. Requested AT
+        the scheduled time, so the exit fills on the first bar starting at or after it, also
+        when that time fell in a gap with no bars (then it fills at this minute's open)."""
+        for p in self._broker.positions():
+            if p.exit_at is None or p.exit_at > self._decided_at:
+                continue
+            if self._broker.request_exit(p.symbol, "time_exit", p.exit_at):
+                self._journal.record_event(p.exit_at, "time_exit", f"{p.symbol} x{p.qty}")
 
     def _roll_day(self, minute: datetime) -> None:
         day = trading_day(minute)
