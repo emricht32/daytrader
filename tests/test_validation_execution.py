@@ -15,7 +15,6 @@ from test_recheck import engine_with
 from test_replays import breakout
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="W13: missing Bush mourning-day closure")
 def test_december_5_2018_is_not_a_trading_day():
     assert not is_trading_day(date(2018, 12, 5))
 

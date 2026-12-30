@@ -3,6 +3,10 @@
 Holidays follow NYSE rules (a Saturday holiday is observed Friday, a Sunday one Monday,
 except New Year's Day on a Saturday, which isn't observed). Early closes are at 13:00.
 One-off closures (national days of mourning, ...) must be added to SPECIAL_CLOSURES by hand.
+
+Coverage: full-day closures are listed from 2001 on. Early-close rules are checked against
+the 2025 and 2026 NYSE calendars only; older years may differ. A future one-off closure is
+unknowable until announced: add it here when it is.
 """
 
 from __future__ import annotations
@@ -15,7 +19,14 @@ ET = ZoneInfo("America/New_York")
 OPEN = time(9, 30)
 CLOSE = time(16, 0)
 EARLY_CLOSE = time(13, 0)
-SPECIAL_CLOSURES = frozenset({date(2025, 1, 9)})  # President Carter's national day of mourning
+SPECIAL_CLOSURES = frozenset({  # NYSE one-off full-day closures since 2001
+    date(2001, 9, 11), date(2001, 9, 12), date(2001, 9, 13), date(2001, 9, 14),  # September 11 attacks
+    date(2004, 6, 11),  # President Reagan's national day of mourning
+    date(2007, 1, 2),  # President Ford's national day of mourning
+    date(2012, 10, 29), date(2012, 10, 30),  # Hurricane Sandy
+    date(2018, 12, 5),  # President George H. W. Bush's national day of mourning
+    date(2025, 1, 9),  # President Carter's national day of mourning
+})
 
 
 def _minute_of_day(t: time) -> int:

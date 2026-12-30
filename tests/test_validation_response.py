@@ -2,13 +2,14 @@
 
 import shutil
 import sqlite3
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
 from daytrader.config import Settings
 from daytrader.control import Inbox, SessionControl, apply_command
 from daytrader.journal import Journal
+from daytrader.market import SPECIAL_CLOSURES, is_trading_day
 from daytrader.mcp_server import read_status
 from daytrader.models import AccountSnapshot, Side, Signal
 from daytrader.risk import RiskConfig, RiskManager
@@ -155,3 +156,16 @@ def test_size_budgets_both_commissions(fee, qty):
     decision = risk.evaluate(signal, AccountSnapshot(25_000, frozenset(), fee_per_share=fee), at("10:00"))
     assert decision.qty == qty
     assert decision.qty * (5.50 + 2 * fee) <= 125  # planned loss at the stop, fees included
+
+
+# -- E4 / W13: sourced one-off closures --------------------------------------------------
+
+
+@pytest.mark.parametrize("day", sorted(SPECIAL_CLOSURES))
+def test_one_off_closures_are_weekdays_and_closed(day):
+    assert day.weekday() < 5  # a weekend entry would be a typo: the market is closed anyway
+    assert not is_trading_day(day)
+
+
+def test_the_day_after_a_one_off_closure_trades():
+    assert is_trading_day(date(2018, 12, 6)) and is_trading_day(date(2012, 10, 31))
