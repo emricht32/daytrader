@@ -61,6 +61,7 @@ class PaperBroker:
         return AccountSnapshot(
             equity=self._realized + sum(p.unrealized for p in self._positions.values()),
             open_symbols=frozenset(self._positions) | frozenset(self._pending),
+            fee_per_share=self._config.commission_per_share,
         )
 
     def positions(self) -> list[Position]:

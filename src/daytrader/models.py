@@ -147,6 +147,7 @@ class Trade:
 class AccountSnapshot:
     equity: float
     open_symbols: frozenset[str]  # open positions AND pending entries
+    fee_per_share: float = 0.0  # commission per share per side (entry and exit each pay it)
 
     @property
     def open_count(self) -> int:

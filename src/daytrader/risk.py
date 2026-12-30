@@ -151,7 +151,8 @@ class RiskManager:
         if self._pdt_blocked(account.equity):
             return Decision.reject("PDT limit")
         limit = signal.entry + signal.side.sign * c.entry_limit_r * signal.risk_per_share
-        qty = self._size(limit, abs(limit - signal.stop), account.equity)
+        loss_per_share = abs(limit - signal.stop) + 2 * account.fee_per_share  # round-trip fees are known up front
+        qty = self._size(limit, loss_per_share, account.equity)
         if qty < 1:
             return Decision.reject("size rounds to 0 shares")
         return Decision(approved=True, qty=qty, entry_limit=limit)
@@ -192,9 +193,11 @@ class RiskManager:
             and len(self._entry_days) >= c.pdt_max_day_trades
         )
 
-    def _size(self, price: float, risk_per_share: float, equity: float) -> int:
-        """Shares such that a stop-out from ``price`` loses at most the per-trade risk."""
+    def _size(self, price: float, loss_per_share: float, equity: float) -> int:
+        """Shares such that a stop-out from ``price`` loses at most the per-trade risk,
+        fees included. This is PLANNED risk: a gap through the stop, or stop slippage, can
+        lose more. It is not a loss cap."""
         c = self._config
-        by_risk = equity * c.risk_per_trade_pct / 100 / risk_per_share
+        by_risk = equity * c.risk_per_trade_pct / 100 / loss_per_share
         by_notional = equity * c.max_position_pct / 100 / price
         return math.floor(min(by_risk, by_notional))

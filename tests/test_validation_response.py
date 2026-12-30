@@ -10,6 +10,8 @@ from daytrader.config import Settings
 from daytrader.control import Inbox, SessionControl, apply_command
 from daytrader.journal import Journal
 from daytrader.mcp_server import read_status
+from daytrader.models import AccountSnapshot, Side, Signal
+from daytrader.risk import RiskConfig, RiskManager
 from daytrader.runner import build_engine
 
 from helpers import MONDAY, at, make_bar
@@ -138,3 +140,18 @@ def test_status_explains_an_unfinished_write_instead_of_a_bare_readonly_error(tm
         read_status(crashed)
     Journal(crashed).close()  # what starting a session does first: a writer rolls it back
     assert [p["symbol"] for p in read_status(crashed)["positions"]] == ["TEST"]
+
+
+# -- E3: position size budgets the round-trip fees ------------------------------------
+
+
+@pytest.mark.parametrize(("fee", "qty"), [(0.0, 22), (0.25, 20)])
+def test_size_budgets_both_commissions(fee, qty):
+    """Stop 5 below a 100 signal; the limit sits 0.1R above: 100.50. Budget: $125.
+    No fee: 125 / 5.50 = 22.7 -> 22. $0.25 a side: 125 / (5.50 + 0.50) = 20.8 -> 20."""
+    risk = RiskManager(RiskConfig(enforce_pdt=False))
+    risk.start_day(MONDAY, 25_000)
+    signal = Signal("AAPL", Side.LONG, entry=100.0, stop=95.0, target=110.0)
+    decision = risk.evaluate(signal, AccountSnapshot(25_000, frozenset(), fee_per_share=fee), at("10:00"))
+    assert decision.qty == qty
+    assert decision.qty * (5.50 + 2 * fee) <= 125  # planned loss at the stop, fees included

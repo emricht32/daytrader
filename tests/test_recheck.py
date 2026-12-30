@@ -163,12 +163,12 @@ def test_unresolved_position_and_its_paid_fees_survive_a_restart(tmp_path):
     path = tmp_path / "paper.db"
     settings = Settings(paper=PaperConfig(commission_per_share=0.05))
     with Journal(path) as journal:
-        build_engine(settings, journal, resume=True).run(breakout() + [AFTER_ENTRY])  # 50 sh, $2.50 paid
+        build_engine(settings, journal, resume=True).run(breakout() + [AFTER_ENTRY])  # 43 sh (fees budgeted), $2.15 paid
     with Journal(path) as journal:
         resumed = build_engine(settings, journal, resume=True)
         resumed.run([make_bar("09:47", 101.5, 101.6, 101.4, 101.5)])
         (trade,) = resumed.trades
-        assert (trade.qty, trade.exit_reason, trade.commission) == (45, "end_of_data", pytest.approx(4.5))
+        assert (trade.qty, trade.exit_reason, trade.commission) == (43, "end_of_data", pytest.approx(4.3))
         assert journal.realized_pnl() == pytest.approx(trade.pnl)  # both fees counted, once
 
 

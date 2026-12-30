@@ -60,7 +60,6 @@ def test_resting_entry_is_still_stopped_on_its_fill_bar():
     assert (trade.entry_price, trade.exit_price, trade.exit_reason) == (100, 99, "stop")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="risk sizing omits round-trip commissions")
 def test_non_gapping_stop_with_fees_respects_net_risk_budget():
     bars = breakout() + [make_bar("09:46", 101.75, 102, 101, 101.75),
                          make_bar("09:47", 101, 101, 98.90, 99)]
