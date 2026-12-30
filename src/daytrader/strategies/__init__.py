@@ -14,6 +14,7 @@ from typing import Any
 
 from daytrader.strategies.base import PerSymbol, Strategy
 from daytrader.strategies.orb import OpeningRangeBreakout, OrbConfig
+from daytrader.strategies.participation_momentum import ParticipationMomentum, ParticipationMomentumConfig
 from daytrader.strategies.rvol_orb import RvolOrb, RvolOrbConfig
 from daytrader.strategies.slot_momentum import SlotMomentum, SlotMomentumConfig
 from daytrader.strategies.spy_momentum import SpyLastHalfHour, SpyMomentumConfig
@@ -30,9 +31,11 @@ STRATEGIES: dict[str, StrategySpec] = {
     "spy_momentum": StrategySpec(SpyMomentumConfig, lambda config, excluded: SpyLastHalfHour(config)),
     "rvol_orb": StrategySpec(RvolOrbConfig, RvolOrb),
     "slot_momentum": StrategySpec(SlotMomentumConfig, SlotMomentum),
+    "participation_momentum": StrategySpec(ParticipationMomentumConfig, ParticipationMomentum),
 }
 
 __all__ = [
-    "STRATEGIES", "OpeningRangeBreakout", "OrbConfig", "PerSymbol", "RvolOrb", "RvolOrbConfig", "SlotMomentum",
-    "SlotMomentumConfig", "SpyLastHalfHour", "SpyMomentumConfig", "Strategy", "StrategySpec",
+    "STRATEGIES", "OpeningRangeBreakout", "OrbConfig", "ParticipationMomentum", "ParticipationMomentumConfig",
+    "PerSymbol", "RvolOrb", "RvolOrbConfig", "SlotMomentum", "SlotMomentumConfig", "SpyLastHalfHour",
+    "SpyMomentumConfig", "Strategy", "StrategySpec",
 ]

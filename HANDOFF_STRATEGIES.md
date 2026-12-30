@@ -33,7 +33,8 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy 3 `slot_momentum` | **NO-GO** (section 2.1): PF 0.79 vs 0.75 for its benchmark, both about -16.7%. Gross is about zero and costs are the loss. Treat it as dead. |
 | Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
-| Strategies A, B, C | Next, in that order (section 7): trade-count, trade-size and market-regime momentum. |
+| Strategy A `participation_momentum` | Implemented, tested. **Never run on real data**: needs the format 2 refetch (`data/stocks101_v2.db`). |
+| Strategies B, C | Next, in that order (section 7): trade-size and market-regime momentum. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
@@ -308,10 +309,19 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
 4. **New strategies A, B, C, in that order** (agreed 2026-12-29). Each is simple and
    long-only, holds up to 5 names x 20% until 15:55, and has a benchmark that drops its one
    new filter:
-   - **A, participation momentum:** at 10:00, the 5 highest positive morning returns
-     (09:59 close / 09:30 open - 1) with relative trade count >= 2 (trades 09:30-09:59 vs
-     the same window over the previous 20 sessions) and the 09:59 close above session
-     VWAP. Stop at the 09:30-09:59 low. Benchmark: top 5 by morning return, no filters.
+   - **A, participation momentum: built** (`strategies/participation_momentum.py`,
+     `configs/participation_momentum.toml`, README section A). At 10:00, the 5 highest
+     positive morning returns (09:59 close / 09:30 open - 1) with relative trade count >= 2
+     (trades 09:30-09:59 vs the same window over the previous 20 sessions) and the 09:59
+     close above session VWAP. Stop at the 09:30-09:59 low, flat at 15:55. Benchmark: top 5
+     by morning return, no filters. Details as built:
+     - The window must be complete (30 bars); an incomplete one isn't added to the
+       baseline, so it's a gap for the next 20 sessions (same as S2).
+     - Session VWAP = sum(bar VWAP x volume) / sum(volume) over the window.
+     - The rule raises on bars without `trades`/`vwap`, rather than trading unfiltered.
+       The benchmark never reads them.
+     - `ignored_symbols` (default SPY) keeps index ETFs in the store out of the ranking.
+     - To run: refetch into a format 2 store, then rule plus benchmark (README section A).
    - **B, big-print momentum:** at 10:00, among up-morning stocks, the 5 highest ratios of
      average trade size (volume / trades, 09:30-09:59) to its 20-session norm, ratio >= 1.5.
      Stop at the morning low. Benchmark: the same stocks ranked by morning return.

@@ -1,0 +1,18 @@
+# Strategy A: participation momentum (research evaluation; paper only).
+# Rule:       liquid names; at 10:00 the 5 highest positive morning returns (09:59 close /
+#             09:30 open - 1) whose 09:30-09:59 trade count is >= 2x its 20-session norm
+#             and whose 09:59 close is above the session VWAP; 20% each, stop at the
+#             morning low, flat at 15:55.
+# Benchmark:  --set strategy.participation_momentum.participation_filter=false
+#             (top 5 positive morning returns, no trade-count or VWAP condition)
+# Data:       a format 2 .db store (trade counts and VWAP); the symbols you fetch ARE the
+#             universe (survivorship); needs 20 sessions of history before the first trade.
+
+[risk]
+enforce_pdt = false        # measure the rule; a < $25k account gets 3 day trades per 5 days
+max_open_positions = 5
+max_trades_per_day = 5
+max_position_pct = 20.0    # 5 slots of 20%: never more than 100% of equity (no buying-power check)
+
+[strategy]
+name = "participation_momentum"

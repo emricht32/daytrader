@@ -14,7 +14,9 @@ from pathlib import Path
 
 from daytrader.brokers.paper import PaperConfig
 from daytrader.risk import RiskConfig
-from daytrader.strategies import STRATEGIES, OrbConfig, RvolOrbConfig, SlotMomentumConfig, SpyMomentumConfig
+from daytrader.strategies import (
+    STRATEGIES, OrbConfig, ParticipationMomentumConfig, RvolOrbConfig, SlotMomentumConfig, SpyMomentumConfig,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +31,7 @@ class Settings:
     spy_momentum: SpyMomentumConfig = field(default_factory=SpyMomentumConfig)
     rvol_orb: RvolOrbConfig = field(default_factory=RvolOrbConfig)
     slot_momentum: SlotMomentumConfig = field(default_factory=SlotMomentumConfig)
+    participation_momentum: ParticipationMomentumConfig = field(default_factory=ParticipationMomentumConfig)
 
     def __post_init__(self) -> None:
         if self.strategy not in STRATEGIES:

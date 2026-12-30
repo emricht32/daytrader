@@ -288,6 +288,46 @@ uv run daytrader --config $C --set strategy.slot_momentum.benchmark=true backtes
 * The −2% daily loss kill switch applies to both runs. A full basket held for half an
   hour can trip it.
 
+### A. Participation momentum (`participation_momentum`)
+
+Idea: a morning move made on far more trades than usual is more likely to keep going
+than one made on thin trading. Each day:
+
+1. **Universe:** S2's filter (prior close ≥ $5, 20-session median dollar volume ≥ $25M).
+   `ignored_symbols` (default `["SPY"]`, kept in the store for other strategies) and the
+   excluded symbols are never picked.
+2. **10:00** (decided on the 09:59 close): the 09:30–09:59 window must be complete (30
+   bars). Morning return = 09:59 close / 09:30 open − 1, and must be > 0.
+3. **Participation:** that window's trade count must be ≥ 2× its average over the same
+   window in the previous 20 sessions (all 20 needed). The 09:59 close must also be above
+   the session VWAP so far.
+4. **Buy the 5 highest morning returns**, 20% of equity each, with the stop at the
+   window's low. No take-profit: they're flattened at 15:55.
+
+**Benchmark:** `participation_filter=false` buys the 5 highest positive morning returns
+without the trade-count and VWAP conditions. Everything else is the same.
+
+```sh
+# needs trade counts: a format 2 store (fetched after 322159a)
+uv run daytrader fetch --symbols AAPL,...,SPY --start 2025-01-01 --end 2026-12-01 --out data/stocks101_v2.db
+C=configs/participation_momentum.toml
+uv run daytrader --config $C backtest data/stocks101_v2.db                                   # rule
+uv run daytrader --config $C --set strategy.participation_momentum.participation_filter=false \
+  backtest data/stocks101_v2.db                                                              # benchmark
+```
+
+* **Trade count = prints, not orders.** One order can fill as many trades, and real order
+  counts need order-book data Alpaca doesn't sell historically. SIP counts (backtests)
+  are many times IEX counts (live paper), so the 2× threshold only means something on the
+  feed the baseline came from.
+* **No trade counts, no run.** On a format 1 store or an old CSV the rule stops with an
+  error; it doesn't silently trade without the filter. The benchmark runs on any data.
+* It holds about 6 hours, not half an hour, so the ~4 bps of slippage per round trip is a
+  much smaller share of a typical move than in S1 and S3.
+* On the random-walk `demo` the rule takes **0 trades**: synthetic trade counts never
+  double. With `min_relative_trades=1` it trades and shows no consistent edge (PF 0.81–1.13
+  over 4 seeds), as it should.
+
 ## Architecture
 
 ```
