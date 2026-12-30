@@ -60,7 +60,9 @@ class Signal:
     ``stop`` always protects the position at the broker. ``target`` may be ``no_target(side)``
     (no take-profit). ``exit_at``: a scheduled market exit, filled at the first bar starting
     at or after it. ``size_pct``: size as this % of equity in notional (equal-dollar
-    strategies) instead of from the stop distance; ``stop`` is then only a protective stop."""
+    strategies) instead of from the stop distance; ``stop`` is then only a protective stop.
+    ``target_r``: re-anchor the take-profit to the ACTUAL fill, at ``target_r`` times the
+    fill-to-stop distance (``target`` is then the plan at the signal price)."""
 
     symbol: str
     side: Side
@@ -70,6 +72,7 @@ class Signal:
     reason: str = ""
     exit_at: datetime | None = None
     size_pct: float | None = None
+    target_r: float | None = None
 
     def __post_init__(self) -> None:
         sign = self.side.sign
@@ -79,6 +82,8 @@ class Signal:
             raise ValueError(f"target {self.target} is on the wrong side of entry {self.entry} for {self.side.name}")
         if self.size_pct is not None:
             check("size_pct", self.size_pct, 0 < self.size_pct <= 100, "in (0, 100]")
+        if self.target_r is not None:
+            check("target_r", self.target_r, self.target_r > 0, "> 0")
 
     @property
     def risk_per_share(self) -> float:
@@ -94,7 +99,8 @@ def no_target(side: Side) -> float:
 class BracketOrder:
     """Entry plus a protective stop and a take-profit limit (one-cancels-other). The entry
     is a limit at ``limit`` (None: market). It may only fill on a bar starting before
-    ``expires_at`` (None: no expiry). ``exit_at``: scheduled market exit once filled."""
+    ``expires_at`` (None: no expiry). ``exit_at``: scheduled market exit once filled.
+    ``target_r``: the take-profit is set at fill time, ``target_r`` x fill-to-stop away."""
 
     symbol: str
     side: Side
@@ -106,6 +112,7 @@ class BracketOrder:
     expires_at: datetime | None = None
     limit: float | None = None
     exit_at: datetime | None = None
+    target_r: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

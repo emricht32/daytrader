@@ -42,6 +42,11 @@ def minutes_until_close(ts: datetime) -> int:
     return _minute_of_day(session_close(local.date())) - _minute_of_day(local.time())
 
 
+def et(day: date, wall: time) -> datetime:
+    """``wall`` o'clock ET on ``day``."""
+    return datetime.combine(day, wall, ET)
+
+
 def trading_day(ts: datetime) -> date:
     return ts.astimezone(ET).date()
 

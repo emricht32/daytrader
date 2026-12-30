@@ -158,7 +158,7 @@ class PaperBroker:
             qty=order.qty,
             entry_price=price,
             stop=order.stop,
-            target=order.target,
+            target=order.target if order.target_r is None else price + order.target_r * (price - order.stop),
             opened_at=bar.ts,
             mark=bar.close,
             entry_commission=commission,

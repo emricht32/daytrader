@@ -22,9 +22,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, time, timedelta
 
-from daytrader.market import CLOSE, ET, business_days_back, session_close, trading_day
+from daytrader.market import CLOSE, business_days_back, et, session_close, trading_day
 from daytrader.models import Bar, Side, Signal, check, no_target
 
 SYMBOL = "SPY"
@@ -63,16 +63,16 @@ class SpyLastHalfHour:
         if day != self._day:
             self._start_day(day)
         self._last = bar
-        if bar.ts == _at(day, MORNING_BAR) and self._prior_close is not None:
+        if bar.ts == et(day, MORNING_BAR) and self._prior_close is not None:
             self._morning = bar.close / self._prior_close - 1
-        if self._decided or bar.end < _at(day, ENTRY_FROM):
+        if self._decided or bar.end < et(day, ENTRY_FROM):
             return []
         self._decided = True
         return [signal] if (signal := self._signal(bar, day)) is not None else []
 
     def _start_day(self, day: date) -> None:
         prior = business_days_back(day, 1)
-        final_minute = _at(prior, session_close(prior)) - timedelta(minutes=1)
+        final_minute = et(prior, session_close(prior)) - timedelta(minutes=1)
         last = self._last
         self._prior_close = last.close if last is not None and last.ts == final_minute else None
         self._day, self._morning, self._decided = day, None, False
@@ -85,9 +85,6 @@ class SpyLastHalfHour:
             return None
         return Signal(
             SYMBOL, Side.LONG, bar.close, bar.close * (1 - c.stop_pct / 100), no_target(Side.LONG),
-            reason=f"morning {self._morning:+.2%}", exit_at=_at(day, c.exit_at), size_pct=c.size_pct,
+            reason=f"morning {self._morning:+.2%}", exit_at=et(day, c.exit_at), size_pct=c.size_pct,
         )
 
-
-def _at(day: date, wall: time) -> datetime:
-    return datetime.combine(day, wall, ET)

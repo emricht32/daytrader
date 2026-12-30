@@ -174,6 +174,46 @@ minute-bar fill model can trade (no closing-auction fills). The config turns the
 off to measure the rule. A real account under $25k could take only 3 of these trades
 per 5 days.
 
+### 2. Unusual-volume opening-range breakout (`rvol_orb`)
+
+Motivated by Zarattini, Barbon & Aziz, *A Profitable Day Trading Strategy For The U.S.
+Equity Market* (ORB on "stocks in play"). Each day:
+
+1. **Universe:** prior close ≥ $5 and median daily dollar volume over the previous 20
+   sessions ≥ $25M. Both come from bars already seen. Dollar volume is the sum of
+   close × volume over the day's minute bars.
+2. **09:35:** the 09:30–09:34 bars must all be present, and the 09:34 close must be above
+   the 09:30 open. Relative volume = those five minutes' volume ÷ the average of the same
+   five minutes over the previous 20 sessions (all 20 needed). Keep RVOL ≥ 2 and take
+   the 10 highest.
+3. **Entry:** long on the first one-minute close above the opening-range high, by the bar
+   ending 10:30. It fills at the next bar's open.
+4. **Exit:** stop at the range low, take-profit 2 × the *actual* fill-to-stop risk (the
+   broker sets it at fill time), and flat at 15:55.
+
+The benchmark (`volume_filter=false`) trades the same breakout on every liquid,
+complete, up-opening name, with the same per-trade risk. If the RVOL filter doesn't
+beat it, the filter isn't the edge.
+
+```sh
+uv run daytrader fetch --symbols AAPL,MSFT,NVDA,AMD,META,... --start 2025-01-01 --end 2026-12-01 --out data/stocks.csv
+C=configs/rvol_orb.toml
+uv run daytrader --config $C backtest data/stocks.csv                                  # rule
+uv run daytrader --config $C --set strategy.rvol_orb.volume_filter=false backtest data/stocks.csv  # benchmark
+```
+
+* **The symbols you fetch are the universe.** There's no historical membership list, so a
+  list of names that are liquid *today* carries survivorship bias, and "top 10" means
+  little on 5 symbols. Use a broad list of common stocks (no ETFs).
+* **Volume depends on the feed.** The $25M floor and the RVOL baseline assume SIP
+  (consolidated) volume, which is the fetch default. Live paper trading streams IEX,
+  only a few percent of total volume, so IEX dollar volume won't pass $25M. A paper
+  session also starts with no history, so it needs 20 sessions before its first trade.
+* The config caps each position at 10% of equity, so 10 positions can't exceed 100%
+  (the paper broker has no buying-power check).
+* On the random-walk `demo` the rule takes **0 trades**: synthetic volume never doubles.
+  The benchmark does trade there.
+
 ## Architecture
 
 ```
@@ -232,6 +272,8 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 
 * Cash-account settlement (T+1) is not modeled; use a margin account or keep size small.
 * Intrabar order of high/low is unknown; the stop-first assumption is deliberate.
+* No buying-power check: several positions can add up to more than equity unless
+  `max_position_pct` x `max_open_positions` <= 100.
 * Pending (unfilled) entries are not persisted: a crash drops them, which is the safe side.
 * Starting the paper session after 09:45 ET means no ORB trades that day (no opening range).
 * The market calendar lists one-off closures from 2001 on; early-close rules are checked

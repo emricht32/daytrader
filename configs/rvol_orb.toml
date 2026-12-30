@@ -1,0 +1,16 @@
+# Strategy 2: unusual-volume opening-range breakout (research evaluation; paper only).
+# Rule:       liquid names, first 5 min up with relative volume >= 2, top 10 by RVOL;
+#             long on the first 1-min close above the 5-min high by 10:30; stop at the
+#             range low, target 2 x the actual fill-to-stop risk, flat at 15:55.
+# Benchmark:  --set strategy.rvol_orb.volume_filter=false  (same breakout, no RVOL filter)
+# Data:       the symbols you fetch ARE the universe (survivorship); needs 20 sessions of
+#             history before the first trade, and SIP volume (the fetch default).
+
+[risk]
+enforce_pdt = false        # measure the rule; a < $25k account gets 3 day trades per 5 days
+max_open_positions = 10
+max_trades_per_day = 10
+max_position_pct = 10.0    # 10 positions never exceed 100% of equity (no buying-power check)
+
+[strategy]
+name = "rvol_orb"

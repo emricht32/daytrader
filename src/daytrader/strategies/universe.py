@@ -1,0 +1,85 @@
+"""Point-in-time per-symbol history built only from bars already seen (no lookahead).
+
+The universe is whatever symbols are in the data: there is no historical membership list,
+so a file of today's survivors carries survivorship bias. Only the filters (price, dollar
+volume) are point-in-time.
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections import defaultdict, deque
+from datetime import date
+
+from daytrader.market import business_days_back, trading_day
+from daytrader.models import Bar
+
+
+class SessionSeries:
+    """One value per symbol per trading day, keeping the last ``length`` days."""
+
+    def __init__(self, length: int) -> None:
+        self._length = length
+        self._values: dict[str, deque[tuple[date, float]]] = defaultdict(lambda: deque(maxlen=length))
+
+    def add(self, symbol: str, day: date, value: float) -> None:
+        series = self._values[symbol]
+        if series and series[-1][0] >= day:
+            raise ValueError(f"{symbol}: {day} added after {series[-1][0]}")
+        series.append((day, value))
+
+    def window(self, symbol: str, today: date) -> list[float] | None:
+        """The values of EXACTLY the ``length`` trading days before ``today``, or None if
+        any of them is missing (a gap must not be papered over with older days)."""
+        series = self._values.get(symbol)
+        if not series or len(series) < self._length:
+            return None
+        if series[0][0] != business_days_back(today, self._length) or series[-1][0] != business_days_back(today, 1):
+            return None
+        return [value for _, value in series]
+
+
+class DailyLiquidity:
+    """Each symbol's prior close and median daily dollar volume, from minute bars.
+
+    Dollar volume is the sum of close x volume over the session's minute bars, so it
+    depends on the feed: SIP (consolidated) and IEX volumes are not interchangeable.
+    Call ``observe`` with every bar in time order; a session is final once a bar of a
+    later day arrives."""
+
+    def __init__(self, sessions: int = 20) -> None:
+        self._dollar_volume = SessionSeries(sessions)
+        self._closes: dict[str, tuple[date, float]] = {}
+        self._day: date | None = None
+        self._today_volume: dict[str, float] = defaultdict(float)
+        self._today_close: dict[str, float] = {}
+
+    def observe(self, bar: Bar) -> None:
+        day = trading_day(bar.ts)
+        if day != self._day:
+            self._finish_day()
+            self._day = day
+        self._today_volume[bar.symbol] += bar.close * bar.volume
+        self._today_close[bar.symbol] = bar.close
+
+    def median_dollar_volume(self, symbol: str, today: date) -> float | None:
+        window = self._dollar_volume.window(symbol, today)
+        return statistics.median(window) if window is not None else None
+
+    def prior_close(self, symbol: str, today: date) -> float | None:
+        """The last close of the previous trading day (None if the symbol had no bars then)."""
+        day, close = self._closes.get(symbol, (None, None))
+        return close if day == business_days_back(today, 1) else None
+
+    def liquid(self, symbol: str, today: date, *, min_price: float, min_dollar_volume: float) -> bool:
+        close, volume = self.prior_close(symbol, today), self.median_dollar_volume(symbol, today)
+        return close is not None and volume is not None and close >= min_price and volume >= min_dollar_volume
+
+    def _finish_day(self) -> None:
+        if self._day is None:
+            return
+        for symbol, volume in self._today_volume.items():
+            self._dollar_volume.add(symbol, self._day, volume)
+            self._closes[symbol] = (self._day, self._today_close[symbol])
+        self._today_volume.clear()
+        self._today_close.clear()

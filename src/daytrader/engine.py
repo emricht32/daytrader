@@ -235,7 +235,7 @@ class Engine:
             BracketOrder(
                 signal.symbol, signal.side, decision.qty, signal.stop, signal.target, signal.reason,
                 placed_at=self._decided_at, expires_at=self._risk.entry_expiry(self._decided_at),
-                limit=decision.entry_limit, exit_at=signal.exit_at,
+                limit=decision.entry_limit, exit_at=signal.exit_at, target_r=signal.target_r,
             )
         )
         self._risk.record_entry(trading_day(self._decided_at))
