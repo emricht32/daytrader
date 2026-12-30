@@ -35,8 +35,8 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy 3 `slot_momentum` | **NO-GO** (section 2.1): PF 0.79 vs 0.75 for its benchmark, both about -16.7%. Gross is about zero and costs are the loss. Treat it as dead. |
 | Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
-| Strategy A `participation_momentum` | Implemented, tested, ablations `use_trade_count`/`use_vwap`. **Never run on real data**: needs the format 2 refetch (`data/stocks101_v2.db`). |
-| Strategy B `big_print_momentum` | Implemented, tested, ablation `rank_by=return`. **Never run on real data**: same refetch as A. Its benchmark has the same picks as A's. |
+| Strategy A `participation_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +32.89% vs -9.91%, daily diff +7.43 bps [-2.85, +17.71]. Trade count carries it; VWAP adds nothing. Count-only (+41.01%) is the candidate for one untouched-range test. |
+| Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
@@ -68,8 +68,9 @@ The rest use 2025-01-01..2026-12-01 (split-adjusted). "100 symbols" is the fixed
 | S3 rule, 100 symbols + SPY, $1M account | 2,280 | 0.79 | -$73.72 | 19.8% | NO-GO |
 | S3 benchmark (`benchmark=true`) | 41,158 | 0.75 | -$4.04 | 18.9% | NO-GO |
 | A/B benchmark, **preliminary** (see below) | 2,300 | 0.98 | -$0.79 | 20.3% | NO-GO |
-| A rule, format 2 store, **pre-fix code** (see below) | 592 | 1.28 | +$13.89 | 7.6% | NO-GO (absolute) |
-| A/B benchmark, same store and code | 2,300 | 0.97 | -$1.11 | 23.6% | NO-GO |
+| A rule, format 2 store (paired, below) | 592 | 1.28 | +$13.89 | 7.6% | NO-GO (absolute); no evidence vs benchmark |
+| A/B benchmark, same store | 2,300 | 0.97 | -$1.08 | 24.7% | NO-GO |
+| B rule, same store | 208 | 1.13 | +$3.18 | 3.5% | NO-GO; no evidence vs benchmark |
 
 The A/B benchmark (top 5 positive morning returns at 10:00, held to 15:55) ran on a store
 with the wrong symbols. A fetch command given in chat stripped every "U", so UNH, MU,
@@ -79,22 +80,38 @@ the corrected format 2 refetch. Inference: -$0.79 on ~$5k positions is about -1.
 trade after ~4 bps of costs, so roughly +2.4 bps before costs. Plain morning momentum
 held to the close is about flat before costs.
 
-**A on the format 2 store (owner's run, 2026-12-30, on `b4045f4`).** The rule made
-+32.89% (PF 1.28, 592 trades, 2 loss-limit halts); the benchmark lost -10.24% (PF 0.97,
-2,300 trades, about 55 halts). That's the largest rule-vs-benchmark gap so far, but **not
-evidence yet**:
-- It ran before the review fixes. Eligibility now matches between the arms (F7), entries
-  are next bar or nothing (F3), and the prior close must be the final minute (F4).
-- The store's symbol list and trade-count/VWAP coverage weren't checked, and
-  2025-2026 has been seen.
-- The two runs aren't paired. The benchmark is fully invested every day (2,300 = 5 x ~460
-  days) and halts about 12% of days, so part of the gap may be the -2% daily kill switch
-  flattening a 100%-invested basket, not the filter. `--paired` shows days invested and
-  the daily difference; the report now counts halts.
-- B didn't run (its config wasn't pushed yet).
+**A and B, paired (owner's `./run_ab.sh` on `8ea4ef0`, 2026-12-30,
+`results/ab-20261230-0953`).** The store passed the check (exact symbols, format 2, trades
+and VWAP on every bar). 480 matched days. Daily difference = rule minus control, bps.
 
-Re-run with `./run_ab.sh`: it checks the store (exact symbols, format 2, trades and VWAP
-on every bar), then runs A, its two ablations, B and B's ranking ablation, each `--paired`.
+| Rule | vs | Rule | Control | Daily diff | 95% daily / 5-day blocks | Verdict |
+|---|---|---|---|---|---|---|
+| A | benchmark | +32.89%, 592 tr, 301 days in, 2 LL | -9.91%, 2,300 tr, 460 days in, 55 LL | +7.43 | [-2.85, +17.71] / [-3.61, +18.47] | no evidence |
+| A | count only (`use_vwap=false`) | +32.89% | **+41.01%**, 709 tr, 327 days in | -1.26 | [-3.14, +0.62] / [-3.09, +0.56] | no evidence |
+| A | VWAP only (`use_trade_count=false`) | +32.89% | -12.16%, 2,294 tr, 51 LL | +7.98 | [-2.14, +18.10] / [-2.58, +18.54] | no evidence |
+| B | benchmark | +2.65%, 208 tr, 116 days in | -9.91% | +1.82 | [-10.17, +13.81] / [-9.92, +13.56] | no evidence |
+| B | `rank_by=return` | +2.65% | +3.08%, 208 tr | -0.09 | [-0.79, +0.60] | no evidence |
+
+(LL = loss-limit days. Absolute verdicts: all NO-GO; A PF 1.28, count-only 1.29, B 1.13.)
+
+What it says (development data, 2025-2026 has been seen):
+- **The trade-count condition carries A; VWAP adds nothing.** VWAP alone looks like the
+  benchmark (-12.16%, fully invested). Count alone is the best arm, +41.01%, and the VWAP
+  condition on top of it costs -1.26 bps/day (interval just includes zero).
+- **No arm beats the benchmark yet**, despite +33% vs -10%. The daily difference is noisy
+  (sd ~115 bps) because the benchmark is ~94% invested and the rule ~24%: much of the
+  difference is exposure, not selection. Inference from the numbers: the benchmark loses
+  about 2 bps/day, so staying in cash alone is worth +2 of the rule's +7.4 bps.
+- **B is not distinct from its ranking:** size-rank and return-rank pick the same 208
+  trades' days with nearly the same result. The size threshold, not the ranking, makes the
+  basket; it trades on 116 of 480 days.
+- The 55 loss-limit days are the benchmark's: a 100%-invested basket trips the -2%
+  kill switch on about 12% of days, which also truncates its losers and winners.
+
+Next (owner's call): freeze "A, count only" (`use_vwap=false`) as the candidate and
+judge it once, `--paired` against the benchmark, on an untouched range (a 2021-2024
+fetch), rather than tuning further here. An exposure-matched control (the benchmark at the
+rule's daily exposure) would separate selection from exposure; it doesn't exist yet.
 
 Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
 reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).

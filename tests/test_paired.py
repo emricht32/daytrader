@@ -187,5 +187,7 @@ def test_cli_against_compares_two_variants_directly(tmp_path, capsys):
     main(["--config", str(CONFIG), "backtest", str(csv), "--against", "strategy.slot_momentum.top_n=1"])
     out = capsys.readouterr().out
     assert "CONTROL (top_n=1)" in out and "PAIRED vs CONTROL" in out
+    assert "the rule beats its benchmark" not in out  # the owner's run: --against output said "benchmark"
+    assert "Paired verdict  RULE BEATS CONTROL" in out  # AAA and BBB beat AAA alone every day
     with pytest.raises(SystemExit, match="only strategy.slot_momentum."):
         main(["--config", str(CONFIG), "backtest", str(csv), "--against", "risk.max_open_positions=1"])

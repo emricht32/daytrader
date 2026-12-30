@@ -105,21 +105,22 @@ def compare(
     )
 
 
-def paired_verdict(p: Paired) -> str:
+def paired_verdict(p: Paired, control: str = "benchmark") -> str:
+    """``control``: what the second arm is called ("benchmark", or "control" for --against)."""
     if p.incomplete:
         return "INCOMPLETE: an arm has unresolved positions or late held bars; fix the data before comparing."
     if p.overnight:
         return (
-            f"INCOMPLETE: {p.overnight} trade(s) held across sessions (rule {p.rule.overnight}, benchmark "
+            f"INCOMPLETE: {p.overnight} trade(s) held across sessions (rule {p.rule.overnight}, {control} "
             f"{p.benchmark.overnight}); an intraday comparison can't date their P&L. Fix the data (missing EOD bars)."
         )
     if p.days < MIN_DAYS:
         return f"NOT ENOUGH DATA: {p.days} matched days, need {MIN_DAYS}+."
     if p.low_bps > 0 and p.block_low_bps > 0:
-        return "RULE BEATS BENCHMARK: both 95% intervals (daily and 5-day blocks) are above zero."
+        return f"RULE BEATS {control.upper()}: both 95% intervals (daily and 5-day blocks) are above zero."
     if p.high_bps < 0 and p.block_high_bps < 0:
-        return "RULE TRAILS BENCHMARK: both 95% intervals (daily and 5-day blocks) are below zero."
-    return "NO EVIDENCE the rule beats its benchmark: a 95% interval of the difference includes zero."
+        return f"RULE TRAILS {control.upper()}: both 95% intervals (daily and 5-day blocks) are below zero."
+    return f"NO EVIDENCE the rule beats its {control}: a 95% interval of the difference includes zero."
 
 
 def format_paired(p: Paired, control: str = "Benchmark") -> str:
@@ -137,7 +138,7 @@ def format_paired(p: Paired, control: str = "Benchmark") -> str:
         f"Daily diff      {p.mean_bps:+.2f} bps (sd {p.stdev_bps:.2f}, t {p.t_stat:+.2f}, "
         f"95% [{p.low_bps:+.2f}, {p.high_bps:+.2f}], days treated as independent)",
         f"5-day blocks    95% [{p.block_low_bps:+.2f}, {p.block_high_bps:+.2f}] over {p.blocks} blocks",
-        f"Paired verdict  {paired_verdict(p)}",
+        f"Paired verdict  {paired_verdict(p, control.lower())}",
     ])
 
 
