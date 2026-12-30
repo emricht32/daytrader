@@ -50,6 +50,29 @@ def test_daily_loss_limit_flattens_and_halts():
         (trade,) = engine.trades
         assert trade.exit_reason == "daily_loss_limit"
         assert trade.closed_at == bars[17].ts  # decided after 09:46 closed, filled at 09:47 open
+        assert engine.halt_days == [bars[0].ts.date()]
+
+
+def test_halts_are_counted_in_the_backtest_report_not_logged_as_warnings(caplog, capsys, tmp_path):
+    """A backtest can halt on dozens of days: each one was a WARNING stamped with wall-clock
+    time, flooding stderr with lines that said neither which day nor how many."""
+    import logging
+
+    from daytrader.cli import main
+    from daytrader.feeds import save_csv
+
+    bars = stopped_out_day()
+    bars[16] = make_bar("09:46", 101.5, 101.7, 100.0, 100.2)
+    with caplog.at_level(logging.INFO, logger="daytrader"), Journal() as journal:
+        make_engine(journal, replace(RiskConfig(), max_daily_loss_pct=0.1, risk_per_trade_pct=1.0)).run(bars)
+    (halt,) = [r for r in caplog.records if r.getMessage().startswith("HALT")]
+    assert halt.levelno == logging.INFO and halt.getMessage().startswith(f"HALT {bars[0].ts:%Y-%m-%d} 09:47 ")
+
+    csv = tmp_path / "bars.csv"
+    save_csv(bars, csv)
+    main(["--set", "risk.max_daily_loss_pct=0.1", "--set", "risk.risk_per_trade_pct=1.0", "backtest", str(csv)])
+    out, err = capsys.readouterr()
+    assert "Loss-limit halts 1 day(s)" in out and "HALT" not in err
 
 
 def test_open_position_without_a_later_bar_is_unresolved_not_sold():

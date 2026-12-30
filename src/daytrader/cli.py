@@ -78,7 +78,7 @@ def _backtest(args: argparse.Namespace, settings: Settings) -> None:
         control = run_backtest(settings.with_active_config(override(settings.active_config, dict([switch]))), source.bars())
         days = source.days()
     print(f"\nBENCHMARK ({switch[0]}={_toml(switch[1])})")
-    print(format_report(control.report, control.rejections))
+    _print_result(control)
     incomplete = any(r.report.unresolved or r.report.late_held_bars for r in (rule, control))
     print()
     print(format_paired(compare(rule.trades, control.trades, days, settings.paper.starting_cash, incomplete=incomplete)))
@@ -104,12 +104,18 @@ def _demo(args: argparse.Namespace, settings: Settings) -> None:
 
 def _print_backtest(settings: Settings, bars, journal: str | None) -> BacktestResult:
     result = run_backtest(settings, bars, journal or MEMORY)
+    _print_result(result)
+    return result
+
+
+def _print_result(result: BacktestResult) -> None:
     print(format_report(result.report, result.rejections))
+    if result.halt_days:
+        print(f"Loss-limit halts {len(result.halt_days)} day(s) flattened early by the daily loss limit")
     if result.ignored_bars:
         print(f"Ignored bars    {result.ignored_bars} (duplicate or out of order)")
     if result.unresolved:
         print(f"UNRESOLVED      {', '.join(result.unresolved)} still open at end of data, excluded from P&L")
-    return result
 
 
 def _walkforward(args: argparse.Namespace, settings: Settings) -> None:

@@ -73,6 +73,7 @@ class Engine:
         self.trades: list[Trade] = []
         self.rejections: Counter[str] = Counter()
         self._ran = False  # any bar seen yet (warm_up only before that)
+        self.halt_days: list[date] = []  # days the daily loss limit flattened everything
         self.ignored_bars = 0
         self.late_held_bars = 0  # ignored late bars of symbols exposed that minute: outcome unknowable
         self.unresolved: list[str] = []  # symbols still open when the run ended
@@ -213,7 +214,9 @@ class Engine:
 
         equity = self._broker.account().equity
         if self._risk.update_equity(equity):
-            log.warning("HALT daily loss limit hit, equity %.2f", equity)
+            # INFO, not WARNING: a backtest can halt on dozens of days; the report counts them
+            log.info("HALT %s daily loss limit hit, equity %.2f", f"{self._decided_at:%Y-%m-%d %H:%M}", equity)
+            self.halt_days.append(self._day)
             self._journal.record_event(self._decided_at, "halt", f"daily loss limit hit, equity {equity:.2f}")
             self._journal.save_session(self._day, self._risk.day_start_equity, halted=True)
             self._flatten("daily_loss_limit")

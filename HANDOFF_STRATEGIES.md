@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (408 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (409 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -68,6 +68,8 @@ The rest use 2025-01-01..2026-12-01 (split-adjusted). "100 symbols" is the fixed
 | S3 rule, 100 symbols + SPY, $1M account | 2,280 | 0.79 | -$73.72 | 19.8% | NO-GO |
 | S3 benchmark (`benchmark=true`) | 41,158 | 0.75 | -$4.04 | 18.9% | NO-GO |
 | A/B benchmark, **preliminary** (see below) | 2,300 | 0.98 | -$0.79 | 20.3% | NO-GO |
+| A rule, format 2 store, **pre-fix code** (see below) | 592 | 1.28 | +$13.89 | 7.6% | NO-GO (absolute) |
+| A/B benchmark, same store and code | 2,300 | 0.97 | -$1.11 | 23.6% | NO-GO |
 
 The A/B benchmark (top 5 positive morning returns at 10:00, held to 15:55) ran on a store
 with the wrong symbols. A fetch command given in chat stripped every "U", so UNH, MU,
@@ -76,6 +78,23 @@ counts existed (format 1), so A's rule refused to run on it, as designed. Re-run
 the corrected format 2 refetch. Inference: -$0.79 on ~$5k positions is about -1.6 bps per
 trade after ~4 bps of costs, so roughly +2.4 bps before costs. Plain morning momentum
 held to the close is about flat before costs.
+
+**A on the format 2 store (owner's run, 2026-12-30, on `b4045f4`).** The rule made
++32.89% (PF 1.28, 592 trades, 2 loss-limit halts); the benchmark lost -10.24% (PF 0.97,
+2,300 trades, about 55 halts). That's the largest rule-vs-benchmark gap so far, but **not
+evidence yet**:
+- It ran before the review fixes. Eligibility now matches between the arms (F7), entries
+  are next bar or nothing (F3), and the prior close must be the final minute (F4).
+- The store's symbol list and trade-count/VWAP coverage weren't checked, and
+  2025-2026 has been seen.
+- The two runs aren't paired. The benchmark is fully invested every day (2,300 = 5 x ~460
+  days) and halts about 12% of days, so part of the gap may be the -2% daily kill switch
+  flattening a 100%-invested basket, not the filter. `--paired` shows days invested and
+  the daily difference; the report now counts halts.
+- B didn't run (its config wasn't pushed yet).
+
+Re-run with `./run_ab.sh`: it checks the store (exact symbols, format 2, trades and VWAP
+on every bar), then runs A, its two ablations, B and B's ranking ablation, each `--paired`.
 
 Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
 reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).

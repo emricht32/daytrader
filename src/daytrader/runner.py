@@ -7,7 +7,7 @@ import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -35,6 +35,7 @@ class BacktestResult:
     ignored_bars: int = 0
     unresolved: tuple[str, ...] = ()  # open at end of data; excluded from the report
     trades: tuple[Trade, ...] = ()  # the closed trades the report summarizes
+    halt_days: tuple[date, ...] = ()  # days the daily loss limit flattened everything
 
 
 def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) -> Engine:
@@ -93,6 +94,7 @@ def _backtest(
         engine.ignored_bars,
         tuple(engine.unresolved),
         tuple(engine.trades),
+        tuple(engine.halt_days),
     )
 
 

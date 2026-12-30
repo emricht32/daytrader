@@ -71,6 +71,7 @@ class WalkForwardResult:
     min_train_trades: int
     trades: tuple[Trade, ...] = ()  # the test-day trades the report summarizes, in order
     paired: Paired | None = None  # rule vs benchmark on the traded test days; None: no benchmark run
+    halts: int = 0  # test days the daily loss limit flattened everything
 
     @property
     def verdict(self) -> str:
@@ -129,7 +130,7 @@ def walk_forward(
             warmup = source.bars(before[0], before[-1]) if before else ()
             return run_one(settings.with_active_config(config), source.bars(days[0], days[-1]), warmup=warmup)
 
-        results, test_trades, unresolved, late = [], [], 0, 0
+        results, test_trades, unresolved, late, halts = [], [], 0, 0, 0
         benchmark_trades, benchmark_incomplete, traded_days = [], False, []
         spans = windows(all_days, train_days=train_days, test_days=test_days)
         for number, window in enumerate(spans, start=1):
@@ -139,6 +140,7 @@ def walk_forward(
                 train, chosen = max(eligible, key=lambda pair: (pair[0].profit_factor, pair[0].net_pnl))  # ties: grid order
                 test = run(chosen, window.test, test_backtest)
                 test_trades += test.trades
+                halts += len(test.halt_days)
                 unresolved, late = unresolved + test.report.unresolved, late + test.report.late_held_bars
                 result = WindowResult(window, chosen, train, test.report)
                 if benchmark is not None:
@@ -157,7 +159,7 @@ def walk_forward(
     if benchmark is not None and traded_days:
         incomplete = benchmark_incomplete or _incomplete(report)
         paired = compare(test_trades, benchmark_trades, traded_days, settings.paper.starting_cash, incomplete=incomplete)
-    return WalkForwardResult(tuple(results), report, varied, min_train_trades, tuple(test_trades), paired)
+    return WalkForwardResult(tuple(results), report, varied, min_train_trades, tuple(test_trades), paired, halts)
 
 
 def parse_grid[T](specs: Sequence[str], base: T) -> list[T]:
@@ -188,6 +190,8 @@ def format_walk_forward(result: WalkForwardResult) -> str:
     lines = ["Walk-forward: settings picked on each TRAIN span, then traded once on the TEST span after it.", ""]
     lines += [_window_line(w, result.varied, result.min_train_trades) for w in result.windows]
     lines += ["", "OUT-OF-SAMPLE (test spans only; the number to trust)", format_report(result.report)]
+    if result.halts:
+        lines.append(f"Loss-limit halts {result.halts} test day(s) flattened early by the daily loss limit")
     if result.paired is not None:
         lines += ["", format_paired(result.paired)]
     return "\n".join(lines)
