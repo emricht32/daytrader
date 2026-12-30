@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (409 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (418 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -141,6 +141,22 @@ What they say:
 
 C: spec frozen in README (return anchor 09:30 open, A's universe, missing SPY = no entry
 for either arm and counted, latest fill the 10:30 bar), with its acceptance test defined.
+
+### 2.3 Response to the recheck (`HANDOFF_STRATEGIES_RECHECK.md`)
+
+| # | Finding | What changed | Tests |
+|---|---|---|---|
+| 1 | A cross-session trade (missed EOD exit) got a clean paired verdict, turnover dated on the exit day | `paired`: any trade closing on a later session than it opened, in either arm, makes the comparison INCOMPLETE (counted per arm, `OVERNIGHT n`). Turnover and days invested are dated on the entry day. Each arm's own report still counts the realized trade. CLI and walk-forward both go through `compare`. | `test_a_trade_held_across_sessions_makes_the_comparison_incomplete` |
+| 2 | One 09:29 SPY bar emptied S3's monthly universe | `DailyLiquidity` finalizes the prior session on ANY bar of a new day (pre-market too), still counting only regular-session bars. S3 ignores pre-market batches, so the day and the freeze start at 09:30. | `test_a_premarket_bar_on_the_freeze_day_changes_nothing` |
+| 3 | `run_ab.sh` passed a zero-bar symbol | The check starts from the requested list: no bars, >2% of sessions missing (unless named in `ALLOW_PARTIAL`), bars without trades/VWAP, unexpected symbols, or a store period other than 2025-01-01..2026-12-01 all fail before any run | exercised on temporary stores |
+| 4 | S2 counted a 09:29 bar in the opening range; `SessionSeries` accepted a weekend and a gap | S2 needs exactly 09:30..09:34 (pre-market bars never collected). `SessionSeries.add` refuses non-trading days; `window` checks every session, not just the ends. | `test_the_opening_range_is_exactly_0930_to_0934`, `test_session_series_needs_every_session_not_just_the_ends` |
+| 5 | `walk_forward` (API) could select the benchmark as the rule | `_check_selection`: a grid may not mix rule and benchmark values of the switch; with `benchmark=` no candidate may be the control | `test_walk_forward_refuses_a_grid_that_mixes_rule_and_benchmark` |
+| 6 | A zero-print prior morning gated B's rule but not its control; ablations only compared with the benchmark | History eligibility needs a *usable* window (shares and, if counted, prints) in both arms. `backtest --against strategy.NAME.KEY=V` pairs the rule with any variant; `run_ab.sh` compares A with each half and B size-rank with B return-rank directly. | `test_a_zero_print_prior_morning_gates_both_arms`, `test_cli_against_compares_two_variants_directly` |
+| — | Independent-days interval; "flattened early" wording; control halts missing | A 5-day-block interval is reported too, and RULE BEATS needs both above zero (the recheck's +10,+10,+10,-5 example gives [+3.33, +9.17] daily vs [-1.10, +13.60] blocked, reproduced). "Loss-limit days ... tripped"; both arms' counts in the paired lines, walk-forward included. | `test_persistent_weekly_differences_widen_the_blocked_interval` |
+| F3 | Sub-minute scheduled exits | `Signal` refuses an `exit_at` off a whole minute. Next bar or nothing is a one-minute limit: it may fill inside that minute at the limit. | `test_a_sub_minute_scheduled_exit_is_refused` |
+
+Still open: the S2 price basis (nominal floor on adjusted data, owner's call) and a
+point-in-time universe. C's spec now treats zero total SPY volume as missing VWAP.
 
 ## 3. What the engine gives a strategy
 

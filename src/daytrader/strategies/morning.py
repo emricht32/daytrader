@@ -6,8 +6,8 @@ Each day, from the symbols in the data:
    (index ETFs like SPY, kept in the data for other strategies) and the risk layer's
    excluded symbols are never picked.
 2. At 10:00 (decided on the 09:59 close), the morning window 09:30-09:59 must be complete
-   (all 30 bars), and so must the same window in each of the previous 20 sessions: the
-   history the rule's baseline needs. The benchmark needs it too, so the two arms choose
+   (all 30 bars), and the same window in each of the previous 20 sessions complete and
+   usable (shares and prints traded): the history the rule's baseline needs. The benchmark needs it too, so the two arms choose
    from the same stock-days and differ only in the filter. Morning return = 09:59 close /
    09:30 open - 1, and must be > 0.
 3. The subclass's filter keeps or drops each candidate and gives its rank (``_judge``).
@@ -66,7 +66,7 @@ class MorningBasket:
         self._base_config = config
         self._never = frozenset(excluded) | config.ignored_symbols
         self._liquidity = DailyLiquidity(LOOKBACK)
-        self._complete = SessionSeries(LOOKBACK)  # 1.0 per complete morning window: shared history eligibility
+        self._complete = SessionSeries(LOOKBACK)  # 1.0 per usable morning window: shared history eligibility
         self._day: date | None = None
         self._window: dict[str, list[Bar]] = defaultdict(list)
 
@@ -100,7 +100,8 @@ class MorningBasket:
             if symbol in self._never or len(window) != WINDOW_BARS:
                 continue  # never picked; or an incomplete morning: no return, no statistic, no baseline entry
             history = self._complete.window(symbol, day)  # read BEFORE today is added
-            self._complete.add(symbol, day, 1.0)
+            if usable(window):
+                self._complete.add(symbol, day, 1.0)
             measure = self._measure(symbol, day, window)
             if history is None:
                 continue  # not 20 complete prior mornings: neither arm may pick it
@@ -130,6 +131,16 @@ def require_bar_fields(strategy: str, symbol: str, day: date, window: list[Bar],
             f"{strategy} needs each bar's {' and '.join(missing)}; {symbol} on {day} has none. "
             "Fetch into a new .db store (format 2) to get them."
         )
+
+
+def usable(window: list[Bar]) -> bool:
+    """A morning both arms can learn from: shares traded and, when the data has trade
+    counts, prints. A zero-print morning gives B's rule no trade size; counting it as
+    history for the benchmark alone would let the arms pick from different stock-days."""
+    if sum(bar.volume for bar in window) <= 0:
+        return False
+    counts = [bar.trades for bar in window]
+    return None in counts or sum(counts) > 0
 
 
 def session_vwap(window: list[Bar]) -> float | None:

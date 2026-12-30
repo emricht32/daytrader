@@ -6,7 +6,14 @@ benchmark is the same strategy minus the idea being tested, so the question is t
 DIFFERENCE. Both arms trade the same days from the same starting cash after the same costs;
 each day's net return is that day's closed P&L over the arm's equity at the day's start
 (every day ends flat). The per-day differences give a mean, a t-statistic and a 95%
-interval (normal approximation; days are treated as independent).
+interval (normal approximation) treating days as independent, and a second interval from
+5-day blocks, which allows for differences that persist for a week. RULE BEATS BENCHMARK
+needs both above zero.
+
+The comparison is intraday: a trade held across sessions (a missed EOD exit) has no
+marked equity at the close it skipped, so its P&L would land on the wrong day. Either arm
+holding one makes the comparison INCOMPLETE; its realized P&L still counts in each arm's
+own report.
 """
 
 from __future__ import annotations
@@ -22,15 +29,18 @@ from daytrader.market import trading_day
 from daytrader.models import Trade
 
 MIN_DAYS = 20
+BLOCK_DAYS = 5
 Z95 = 1.96
 
 
 @dataclass(frozen=True, slots=True)
 class Arm:
     trades: int
-    days_invested: int  # days with at least one closed trade
+    days_invested: int  # days with at least one entry
     return_pct: float  # compounded over the matched days
     turnover: float  # average traded notional (entries) per day, as a multiple of that day's starting equity
+    overnight: int = 0  # trades that closed on a later session than they opened
+    halt_days: int = 0  # days the daily loss limit tripped
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,19 +51,25 @@ class Paired:
     mean_bps: float  # mean daily net return difference, rule minus benchmark, basis points
     stdev_bps: float
     t_stat: float
-    low_bps: float  # 95% interval of the mean difference
+    low_bps: float  # 95% interval of the mean difference, days independent
     high_bps: float
+    block_low_bps: float  # 95% interval from 5-day block means
+    block_high_bps: float
+    blocks: int
     incomplete: bool = False  # an arm had unresolved positions or late held bars
+
+    @property
+    def overnight(self) -> int:
+        return self.rule.overnight + self.benchmark.overnight
 
 
 def daily_returns(trades: Sequence[Trade], days: Sequence[date], starting_cash: float) -> tuple[list[float], list[float]]:
     """(net return, entry turnover) for each of ``days``, compounding from ``starting_cash``.
-    A trade counts on the day it closed."""
+    P&L counts on the day a trade closed, turnover on the day it opened."""
     pnl, notional = defaultdict(float), defaultdict(float)
     for t in trades:
-        day = trading_day(t.closed_at)
-        pnl[day] += t.pnl
-        notional[day] += t.entry_price * t.qty
+        pnl[trading_day(t.closed_at)] += t.pnl
+        notional[trading_day(t.opened_at)] += t.entry_price * t.qty
     equity, returns, turnover = starting_cash, [], []
     for day in days:
         returns.append(pnl[day] / equity)
@@ -63,56 +79,81 @@ def daily_returns(trades: Sequence[Trade], days: Sequence[date], starting_cash: 
 
 
 def compare(
-    rule: Sequence[Trade], benchmark: Sequence[Trade], days: Sequence[date], starting_cash: float, *, incomplete: bool = False
+    rule: Sequence[Trade],
+    benchmark: Sequence[Trade],
+    days: Sequence[date],
+    starting_cash: float,
+    *,
+    incomplete: bool = False,
+    halts: tuple[int, int] = (0, 0),
 ) -> Paired:
+    """``halts``: (rule, benchmark) days the daily loss limit tripped, for the report."""
     days = sorted(set(days))
     if not days:
         raise ValueError("no matched days to compare")
     rule_returns, rule_turnover = daily_returns(rule, days, starting_cash)
     bench_returns, bench_turnover = daily_returns(benchmark, days, starting_cash)
     diffs = [(r - b) * 10_000 for r, b in zip(rule_returns, bench_returns, strict=True)]
-    mean = statistics.fmean(diffs)
-    stdev = statistics.stdev(diffs) if len(diffs) > 1 else 0.0
-    error = stdev / math.sqrt(len(diffs))
-    t_stat = mean / error if error else (math.copysign(math.inf, mean) if mean else 0.0)
+    mean, stdev, t_stat, low, high = _interval(diffs)
+    blocks = [statistics.fmean(diffs[i : i + BLOCK_DAYS]) for i in range(0, len(diffs) - BLOCK_DAYS + 1, BLOCK_DAYS)]
+    _, _, _, block_low, block_high = _interval(blocks) if blocks else (0.0, 0.0, 0.0, -math.inf, math.inf)
     return Paired(
         len(days),
-        _arm(rule, days, rule_returns, rule_turnover),
-        _arm(benchmark, days, bench_returns, bench_turnover),
-        mean, stdev, t_stat, mean - Z95 * error, mean + Z95 * error, incomplete,
+        _arm(rule, days, rule_returns, rule_turnover, halts[0]),
+        _arm(benchmark, days, bench_returns, bench_turnover, halts[1]),
+        mean, stdev, t_stat, low, high, block_low, block_high, len(blocks), incomplete,
     )
 
 
 def paired_verdict(p: Paired) -> str:
     if p.incomplete:
         return "INCOMPLETE: an arm has unresolved positions or late held bars; fix the data before comparing."
+    if p.overnight:
+        return (
+            f"INCOMPLETE: {p.overnight} trade(s) held across sessions (rule {p.rule.overnight}, benchmark "
+            f"{p.benchmark.overnight}); an intraday comparison can't date their P&L. Fix the data (missing EOD bars)."
+        )
     if p.days < MIN_DAYS:
         return f"NOT ENOUGH DATA: {p.days} matched days, need {MIN_DAYS}+."
-    if p.low_bps > 0:
-        return "RULE BEATS BENCHMARK: the 95% interval of the daily difference is above zero."
-    if p.high_bps < 0:
-        return "RULE TRAILS BENCHMARK: the 95% interval of the daily difference is below zero."
-    return "NO EVIDENCE the rule beats its benchmark: the 95% interval of the daily difference includes zero."
+    if p.low_bps > 0 and p.block_low_bps > 0:
+        return "RULE BEATS BENCHMARK: both 95% intervals (daily and 5-day blocks) are above zero."
+    if p.high_bps < 0 and p.block_high_bps < 0:
+        return "RULE TRAILS BENCHMARK: both 95% intervals (daily and 5-day blocks) are below zero."
+    return "NO EVIDENCE the rule beats its benchmark: a 95% interval of the difference includes zero."
 
 
-def format_paired(p: Paired) -> str:
+def format_paired(p: Paired, control: str = "Benchmark") -> str:
     def arm(name: str, a: Arm) -> str:
         return (
             f"{name:<15} {a.return_pct:+.2f}%  {a.trades} trades  invested {a.days_invested}/{p.days} days"
-            f"  turnover {a.turnover:.2f}x/day"
+            f"  turnover {a.turnover:.2f}x/day  loss-limit days {a.halt_days}"
+            + (f"  OVERNIGHT {a.overnight}" if a.overnight else "")
         )
 
     return "\n".join([
-        f"PAIRED vs BENCHMARK ({p.days} matched days, same starting cash and costs)",
+        f"PAIRED vs {control.upper()} ({p.days} matched days, same starting cash and costs)",
         arm("Rule", p.rule),
-        arm("Benchmark", p.benchmark),
+        arm(control, p.benchmark),
         f"Daily diff      {p.mean_bps:+.2f} bps (sd {p.stdev_bps:.2f}, t {p.t_stat:+.2f}, "
-        f"95% [{p.low_bps:+.2f}, {p.high_bps:+.2f}])",
+        f"95% [{p.low_bps:+.2f}, {p.high_bps:+.2f}], days treated as independent)",
+        f"5-day blocks    95% [{p.block_low_bps:+.2f}, {p.block_high_bps:+.2f}] over {p.blocks} blocks",
         f"Paired verdict  {paired_verdict(p)}",
     ])
 
 
-def _arm(trades: Sequence[Trade], days: Sequence[date], returns: list[float], turnover: list[float]) -> Arm:
+def _interval(values: Sequence[float]) -> tuple[float, float, float, float, float]:
+    """(mean, sd, t, low, high) of the mean, normal approximation."""
+    mean = statistics.fmean(values)
+    stdev = statistics.stdev(values) if len(values) > 1 else 0.0
+    error = stdev / math.sqrt(len(values))
+    if len(values) < 2:
+        return mean, stdev, 0.0, -math.inf, math.inf  # one value: no spread, no interval
+    t_stat = mean / error if error else (math.copysign(math.inf, mean) if mean else 0.0)
+    return mean, stdev, t_stat, mean - Z95 * error, mean + Z95 * error
+
+
+def _arm(trades: Sequence[Trade], days: Sequence[date], returns: list[float], turnover: list[float], halts: int) -> Arm:
     growth = math.prod(1 + r for r in returns)
-    invested = len({trading_day(t.closed_at) for t in trades} & set(days))
-    return Arm(len(trades), invested, (growth - 1) * 100, statistics.fmean(turnover))
+    invested = len({trading_day(t.opened_at) for t in trades} & set(days))
+    overnight = sum(trading_day(t.opened_at) != trading_day(t.closed_at) for t in trades)
+    return Arm(len(trades), invested, (growth - 1) * 100, statistics.fmean(turnover), overnight, halts)

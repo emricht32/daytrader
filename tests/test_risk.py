@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -107,6 +107,12 @@ def test_a_signal_whose_scheduled_exit_has_passed_is_rejected():
     late = replace(LONG, exit_at=at("15:35"))
     assert manager().evaluate(late, account(), at("15:35")).reason == "scheduled exit already passed"
     assert manager().evaluate(late, account(), at("15:34")).approved
+
+
+def test_a_sub_minute_scheduled_exit_is_refused():
+    """Recheck (F3): minute bars have no intrabar timing to fill a 15:35:30 exit at."""
+    with pytest.raises(ValueError, match="whole minute"):
+        replace(LONG, exit_at=at("15:35") + timedelta(seconds=30))
 
 
 def test_an_entry_can_never_fill_at_or_after_its_own_exit():

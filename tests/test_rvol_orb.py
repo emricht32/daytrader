@@ -84,6 +84,28 @@ def test_not_picked(case):
     assert signals(RvolOrb(), bars) == []
 
 
+def test_the_opening_range_is_exactly_0930_to_0934():
+    """Recheck 4: a 09:29 pre-market bar made a valid opening look like six bars (no
+    signal), and with 09:32 missing it made five again (a signal)."""
+    premarket = bar("AAA", TODAY, "09:29", 100, 100, 100, 100, 50_000)
+    assert len(signals(RvolOrb(), history("AAA") + [premarket] + opening_day("AAA"))) == 1
+    assert signals(RvolOrb(), history("AAA") + [premarket] + opening_day("AAA", skip=["09:32"])) == []
+
+
+def test_session_series_needs_every_session_not_just_the_ends():
+    """Recheck 4: Friday, Saturday, Tuesday passed as the three sessions before Wednesday."""
+    fri, sat, mon, tue, wed = (date(2026, 1, d) for d in (9, 10, 12, 13, 14))
+    series = SessionSeries(3)
+    with pytest.raises(ValueError, match="not a trading day"):
+        series.add("A", sat, 1.0)
+    series.add("A", fri, 1.0)
+    series.add("A", tue, 3.0)
+    series.add("B", fri, 1.0)
+    series.add("B", mon, 2.0)
+    series.add("B", tue, 3.0)
+    assert series.window("A", wed) is None and series.window("B", wed) == [1.0, 2.0, 3.0]
+
+
 def test_top_n_keeps_the_highest_relative_volume():
     bars = history("AAA", "BBB", "CCC") + opening_day("AAA", 15_000) + opening_day("BBB", 25_000) + opening_day("CCC", 20_000)
     picked = signals(RvolOrb(RvolOrbConfig(top_n=2)), bars)

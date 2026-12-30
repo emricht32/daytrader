@@ -11,7 +11,7 @@ from daytrader.config import load_settings
 from daytrader.market import ET
 from daytrader.metrics import summarize, verdict
 from daytrader.models import Side, Trade
-from daytrader.paired import compare, format_paired, paired_verdict
+from daytrader.paired import compare, daily_returns, format_paired, paired_verdict
 from daytrader.strategies import STRATEGIES, SlotMomentumConfig, benchmark_switch
 from daytrader.walkforward import parse_grid, walk_forward, windows
 
@@ -104,6 +104,18 @@ def test_walk_forward_refuses_a_config_that_already_is_the_benchmark():
         walk_forward(benchmark, [], [benchmark.active_config], train_days=1, test_days=1, benchmark=("benchmark", True))
 
 
+def test_walk_forward_refuses_a_grid_that_mixes_rule_and_benchmark():
+    """Recheck 5: a benchmark member passed straight to walk_forward (not via parse_grid)
+    was selected as 'the rule' on some windows."""
+    from test_slot_momentum import CONFIG
+
+    settings = load_settings(CONFIG)
+    grid = [SlotMomentumConfig(), SlotMomentumConfig(benchmark=True)]
+    for benchmark in (None, ("benchmark", True)):
+        with pytest.raises(ValueError, match="mixes rule and benchmark"):
+            walk_forward(settings, [], grid, train_days=1, test_days=1, benchmark=benchmark)
+
+
 def test_cli_paired_backtest_prints_both_arms_and_the_paired_verdict(tmp_path, capsys):
     from test_slot_momentum import CONFIG, RETURNS, history, trading_days
 
@@ -131,3 +143,49 @@ def test_cli_paired_refuses_no_benchmark_or_a_benchmark_config(tmp_path, args, m
 
     with pytest.raises(SystemExit, match=message):
         main(["--config", str(CONFIG), *args, "backtest", str(tmp_path / "none.csv"), "--paired"])
+
+
+# -- recheck: overnight exposure, blocked intervals, direct controls --------------------
+
+
+def test_a_trade_held_across_sessions_makes_the_comparison_incomplete():
+    """Recheck 1: an entry on D1 exited on D2's open (missed EOD) passed as clean, with its
+    turnover and P&L both on D2."""
+    held = Trade("AAA", Side.LONG, 100, 100.0, 101.0, 99.0, datetime.combine(D1, time(10), ET),
+                 datetime.combine(D2, time(9, 30), ET), "missed_eod")
+    p = compare([held] + [trade(day, 10) for day in MONTH[2:]], [], MONTH, 10_000)
+    assert p.rule.overnight == 1 and paired_verdict(p).startswith("INCOMPLETE: 1 trade(s) held across sessions")
+    _, turnover = daily_returns([held], [D1, D2], 10_000)
+    assert turnover[0] == pytest.approx(1.0) and turnover[1] == 0  # dated on the entry day
+
+
+def test_persistent_weekly_differences_widen_the_blocked_interval():
+    """Recheck: four weeks of +10, +10, +10, -5 bps, each repeated on 5 days. Treated as 20
+    independent days the interval excludes zero; as 4 blocks it doesn't."""
+    from daytrader.paired import _interval
+
+    weekly = [10.0, 10.0, 10.0, -5.0]
+    _, _, _, low, high = _interval([d for d in weekly for _ in range(5)])
+    assert (low, high) == pytest.approx((3.33, 9.17), abs=0.01)
+    _, _, _, low, high = _interval(weekly)
+    assert (low, high) == pytest.approx((-1.10, 13.60), abs=0.01)
+    pnl = {day: 10 if n < 15 else -5 for n, day in enumerate(MONTH)}  # same shape, in dollars on $10k
+    p = compare([trade(day, pnl[day]) for day in MONTH], [], MONTH, 10_000)
+    assert p.low_bps > 0 and p.blocks == 4 and p.block_low_bps < 0
+    assert paired_verdict(p).startswith("NO EVIDENCE")
+
+
+def test_cli_against_compares_two_variants_directly(tmp_path, capsys):
+    """Recheck 6: ablations compared with each other, not each with the common benchmark."""
+    from test_slot_momentum import CONFIG, RETURNS, history, trading_days
+
+    from daytrader.feeds import save_csv
+
+    csv = tmp_path / "bars.csv"
+    days = trading_days(date(2026, 1, 2), date(2026, 3, 31))
+    save_csv(sorted(history(RETURNS, days=days), key=lambda b: (b.ts, b.symbol)), csv)
+    main(["--config", str(CONFIG), "backtest", str(csv), "--against", "strategy.slot_momentum.top_n=1"])
+    out = capsys.readouterr().out
+    assert "CONTROL (top_n=1)" in out and "PAIRED vs CONTROL" in out
+    with pytest.raises(SystemExit, match="only strategy.slot_momentum."):
+        main(["--config", str(CONFIG), "backtest", str(csv), "--against", "risk.max_open_positions=1"])

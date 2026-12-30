@@ -31,7 +31,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, time
 
-from daytrader.market import business_days_back, et, is_full_session, trading_day
+from daytrader.market import OPEN, business_days_back, et, is_full_session, trading_day
 from daytrader.models import Bar, Side, Signal, check, no_target
 from daytrader.strategies.universe import DailyLiquidity, SessionSeries
 
@@ -81,6 +81,8 @@ class SlotMomentum:
         for bar in bars:  # before a new day starts: its first bar finalizes yesterday's volume
             self._liquidity.observe(bar)
             self._symbols.add(bar.symbol)
+        if bars[0].ts < et(day, OPEN):
+            return []  # pre-market: the day (and a month's universe freeze) starts at 09:30
         if day != self._day:
             self._start_day(day)
         if not is_full_session(day):

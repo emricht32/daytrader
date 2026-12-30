@@ -23,9 +23,9 @@ import statistics
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, time, timedelta
 
-from daytrader.market import et, trading_day
+from daytrader.market import OPEN, et, trading_day
 from daytrader.models import Bar, Side, Signal, check
 from daytrader.strategies.universe import DailyLiquidity, SessionSeries
 
@@ -79,7 +79,7 @@ class RvolOrb:
             self._opening.clear()
         for bar in bars:
             self._liquidity.observe(bar)
-            if bar.ts < et(day, RANGE_END):
+            if et(day, OPEN) <= bar.ts < et(day, RANGE_END):  # never a pre-market bar
                 self._opening[bar.symbol].append(bar)
         if not self._picked and bars[0].end >= et(day, RANGE_END):
             self._picked = True
@@ -90,8 +90,8 @@ class RvolOrb:
         c = self._config
         picks: list[tuple[float, str, _Range]] = []
         for symbol, opening in sorted(self._opening.items()):
-            if len(opening) != RANGE_BARS:
-                continue  # incomplete first five minutes: no range, no RVOL, no baseline entry
+            if [bar.ts for bar in opening] != [et(day, OPEN) + timedelta(minutes=k) for k in range(RANGE_BARS)]:
+                continue  # not exactly 09:30-09:34: no range, no RVOL, no baseline entry
             volume = sum(bar.volume for bar in opening)
             baseline = self._opening_volume.window(symbol, day)  # read BEFORE today is added
             self._opening_volume.add(symbol, day, volume)

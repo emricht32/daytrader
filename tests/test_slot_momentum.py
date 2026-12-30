@@ -132,6 +132,19 @@ def test_after_hours_volume_does_not_buy_a_universe_seat():
     assert strategy.universe == {"AAA"}
 
 
+def test_a_premarket_bar_on_the_freeze_day_changes_nothing():
+    """Recheck 2: one 09:29 SPY bar on February's first session froze an EMPTY universe,
+    because the freeze ran before January's last session was finalized."""
+    returns = {"SPY": 0.0, "AAA": 0.001}
+
+    def universe(extra):
+        strategy = SlotMomentum(SlotMomentumConfig(universe_size=1, top_n=1))
+        signals(strategy, history(returns) + extra + history(returns, days=[FEB2]))
+        return strategy.universe
+
+    assert universe([bar("SPY", FEB2, "09:29", 100.0)]) == universe([]) == {"AAA"}
+
+
 def test_a_symbol_that_never_trades_is_never_a_member():
     """Review F5: zero-volume histories could win a seat by ticker order."""
     returns = {"SPY": 0.0, "AAA": 0.001}

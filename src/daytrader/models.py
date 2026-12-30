@@ -97,6 +97,10 @@ class Signal:
             check("size_pct", self.size_pct, 0 < self.size_pct <= 100, "in (0, 100]")
         if self.target_r is not None:
             check("target_r", self.target_r, self.target_r > 0, "> 0")
+        if self.exit_at is not None and (self.exit_at.second or self.exit_at.microsecond):
+            # minute bars can't say what happened inside a minute: an exit at 15:35:30 would
+            # be filled as if at a bar boundary, so refuse it rather than guess
+            raise ValueError(f"exit_at {self.exit_at} must be on a whole minute (minute bars have no intrabar timing)")
 
     @property
     def risk_per_share(self) -> float:

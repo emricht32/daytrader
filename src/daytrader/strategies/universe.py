@@ -11,7 +11,9 @@ import statistics
 from collections import defaultdict, deque
 from datetime import date, timedelta
 
-from daytrader.market import OPEN, business_days_back, et, full_sessions_back, is_full_session, session_close, trading_day
+from daytrader.market import (
+    OPEN, business_days_back, et, full_sessions_back, is_full_session, is_trading_day, session_close, trading_day,
+)
 from daytrader.models import Bar
 
 
@@ -28,6 +30,8 @@ class SessionSeries:
         self._values: dict[str, deque[tuple[date, float]]] = defaultdict(lambda: deque(maxlen=length))
 
     def add(self, symbol: str, day: date, value: float) -> None:
+        if not is_trading_day(day):
+            raise ValueError(f"{symbol}: {day} is not a trading day")
         if self._full_only and not is_full_session(day):
             raise ValueError(f"{symbol}: {day} is not a full session")
         series = self._values[symbol]
@@ -41,8 +45,11 @@ class SessionSeries:
         series = self._values.get(symbol)
         if not series or len(series) < self._length:
             return None
-        if series[0][0] != self._back(today, self._length) or series[-1][0] != self._back(today, 1):
-            return None
+        expected = today
+        for day, _ in reversed(series):  # every day, not just the ends: no session may be missing
+            expected = self._back(expected, 1)
+            if day != expected:
+                return None
         return [value for _, value in series]
 
 
@@ -69,12 +76,12 @@ class DailyLiquidity:
 
     def observe(self, bar: Bar) -> None:
         day = trading_day(bar.ts)
-        close = et(day, session_close(day))
-        if not et(day, OPEN) <= bar.ts < close:
-            return  # pre-market or after-hours
-        if day != self._day:
+        if day != self._day:  # ANY bar of a new day finalizes the last one, a pre-market bar too
             self._finish_day()
             self._day = day
+        close = et(day, session_close(day))
+        if not et(day, OPEN) <= bar.ts < close:
+            return  # pre-market or after-hours: not counted
         self._today_volume[bar.symbol] += bar.close * bar.volume
         if bar.ts == close - timedelta(minutes=1):
             self._today_close[bar.symbol] = bar.close

@@ -72,7 +72,7 @@ def test_halts_are_counted_in_the_backtest_report_not_logged_as_warnings(caplog,
     save_csv(bars, csv)
     main(["--set", "risk.max_daily_loss_pct=0.1", "--set", "risk.risk_per_trade_pct=1.0", "backtest", str(csv)])
     out, err = capsys.readouterr()
-    assert "Loss-limit halts 1 day(s)" in out and "HALT" not in err
+    assert "Loss-limit days 1 day(s)" in out and "HALT" not in err
 
 
 def test_open_position_without_a_later_bar_is_unresolved_not_sold():

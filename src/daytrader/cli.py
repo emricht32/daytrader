@@ -70,18 +70,41 @@ def _bar_source(path: Path) -> Iterator[BarSource]:
 
 
 def _backtest(args: argparse.Namespace, settings: Settings) -> None:
-    switch = _benchmark(settings) if args.paired else None
+    control = _control(args, settings)
     with _bar_source(args.data) as source:
         rule = _print_backtest(settings, source.bars(), args.journal)
-        if switch is None:
+        if control is None:
             return
-        control = run_backtest(settings.with_active_config(override(settings.active_config, dict([switch]))), source.bars())
+        name, control_settings = control
+        other = run_backtest(control_settings, source.bars())
         days = source.days()
-    print(f"\nBENCHMARK ({switch[0]}={_toml(switch[1])})")
-    _print_result(control)
-    incomplete = any(r.report.unresolved or r.report.late_held_bars for r in (rule, control))
+    print(f"\n{name}")
+    _print_result(other)
+    incomplete = any(r.report.unresolved or r.report.late_held_bars for r in (rule, other))
+    paired = compare(
+        rule.trades, other.trades, days, settings.paper.starting_cash,
+        incomplete=incomplete, halts=(len(rule.halt_days), len(other.halt_days)),
+    )
     print()
-    print(format_paired(compare(rule.trades, control.trades, days, settings.paper.starting_cash, incomplete=incomplete)))
+    print(format_paired(paired, "Control" if args.against else "Benchmark"))
+
+
+def _control(args: argparse.Namespace, settings: Settings) -> tuple[str, Settings] | None:
+    """The second arm of a paired backtest: ``--against`` overrides (a direct ablation
+    comparison, e.g. B size-rank vs B return-rank), else the declared benchmark."""
+    if args.against:
+        prefix = f"strategy.{settings.strategy}."
+        if bad := [spec for spec in args.against if not spec.strip().startswith(prefix)]:
+            raise SystemExit(f"--against {bad[0]!r}: only {prefix}KEY=V (same strategy, capital and risk limits)")
+        control = apply_overrides(settings, args.against)
+        if control == settings:
+            raise SystemExit("--against: the control is identical to the rule")
+        return f"CONTROL ({', '.join(spec.strip().removeprefix(prefix) for spec in args.against)})", control
+    if not args.paired:
+        return None
+    switch = _benchmark(settings)
+    control = settings.with_active_config(override(settings.active_config, dict([switch])))
+    return f"BENCHMARK ({switch[0]}={_toml(switch[1])})", control
 
 
 def _toml(value: object) -> str:
@@ -111,7 +134,7 @@ def _print_backtest(settings: Settings, bars, journal: str | None) -> BacktestRe
 def _print_result(result: BacktestResult) -> None:
     print(format_report(result.report, result.rejections))
     if result.halt_days:
-        print(f"Loss-limit halts {len(result.halt_days)} day(s) flattened early by the daily loss limit")
+        print(f"Loss-limit days {len(result.halt_days)} day(s) the daily loss limit tripped (open positions, if any, flattened)")
     if result.ignored_bars:
         print(f"Ignored bars    {result.ignored_bars} (duplicate or out of order)")
     if result.unresolved:
@@ -205,6 +228,10 @@ def _parser() -> argparse.ArgumentParser:
     backtest = commands.add_parser("backtest", help="replay historical 1-minute bars from a CSV or a .db bar store")
     backtest.add_argument("data", type=Path, help=DATA_HELP)
     backtest.add_argument("--paired", action="store_true", help=PAIRED_HELP)
+    backtest.add_argument(
+        "--against", action="append", default=[], metavar="strategy.NAME.KEY=VALUE",
+        help="paired run against this variant instead of the benchmark (repeatable), e.g. an ablation",
+    )
     backtest.set_defaults(handler=_backtest)
 
     walkforward = commands.add_parser(

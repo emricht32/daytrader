@@ -71,7 +71,7 @@ class WalkForwardResult:
     min_train_trades: int
     trades: tuple[Trade, ...] = ()  # the test-day trades the report summarizes, in order
     paired: Paired | None = None  # rule vs benchmark on the traded test days; None: no benchmark run
-    halts: int = 0  # test days the daily loss limit flattened everything
+    halts: int = 0  # test days the daily loss limit tripped (the rule arm)
 
     @property
     def verdict(self) -> str:
@@ -115,8 +115,7 @@ def walk_forward(
     all_days = source.days()
     index = {day: n for n, day in enumerate(all_days)}
 
-    if benchmark is not None and getattr(settings.active_config, benchmark[0]) == benchmark[1]:
-        raise ValueError(f"{benchmark[0]}={benchmark[1]} is already the benchmark; the paired run adds it itself")
+    _check_selection(grid, benchmark)
 
     with Journal(mode="backtest") as account, Journal(mode="backtest") as benchmark_account:
         train_backtest = backtest or run_backtest
@@ -131,7 +130,7 @@ def walk_forward(
             return run_one(settings.with_active_config(config), source.bars(days[0], days[-1]), warmup=warmup)
 
         results, test_trades, unresolved, late, halts = [], [], 0, 0, 0
-        benchmark_trades, benchmark_incomplete, traded_days = [], False, []
+        benchmark_trades, benchmark_incomplete, benchmark_halts, traded_days = [], False, 0, []
         spans = windows(all_days, train_days=train_days, test_days=test_days)
         for number, window in enumerate(spans, start=1):
             scored = [(run(config, window.train, train_backtest).report, config) for config in grid]
@@ -146,6 +145,7 @@ def walk_forward(
                 if benchmark is not None:
                     control = run(override(chosen, dict([benchmark])), window.test, benchmark_backtest)
                     benchmark_trades += control.trades
+                    benchmark_halts += len(control.halt_days)
                     benchmark_incomplete |= _incomplete(control.report)
                     traded_days += window.test
             else:
@@ -158,8 +158,28 @@ def walk_forward(
     paired = None
     if benchmark is not None and traded_days:
         incomplete = benchmark_incomplete or _incomplete(report)
-        paired = compare(test_trades, benchmark_trades, traded_days, settings.paper.starting_cash, incomplete=incomplete)
+        paired = compare(
+            test_trades, benchmark_trades, traded_days, settings.paper.starting_cash,
+            incomplete=incomplete, halts=(halts, benchmark_halts),
+        )
     return WalkForwardResult(tuple(results), report, varied, min_train_trades, tuple(test_trades), paired, halts)
+
+
+def _check_selection(grid: Sequence[object], benchmark: tuple[str, object] | None) -> None:
+    """Selection picks among variants of ONE arm: a grid may not mix the rule with its
+    control (it would pick whichever did better in training), and a paired run's rule arm
+    may not be the control."""
+    if not grid:
+        raise ValueError("empty grid")
+    switch = benchmark or benchmark_switch(grid[0])
+    if switch is None:
+        return
+    name, control = switch
+    values = {getattr(config, name) for config in grid}
+    if len(values) > 1:
+        raise ValueError(f"the grid mixes rule and benchmark ({name}={sorted(values, key=str)}); compare them with --paired")
+    if benchmark is not None and values == {control}:
+        raise ValueError(f"{name}={control} is already the benchmark; the paired run adds it itself")
 
 
 def parse_grid[T](specs: Sequence[str], base: T) -> list[T]:
@@ -191,7 +211,7 @@ def format_walk_forward(result: WalkForwardResult) -> str:
     lines += [_window_line(w, result.varied, result.min_train_trades) for w in result.windows]
     lines += ["", "OUT-OF-SAMPLE (test spans only; the number to trust)", format_report(result.report)]
     if result.halts:
-        lines.append(f"Loss-limit halts {result.halts} test day(s) flattened early by the daily loss limit")
+        lines.append(f"Loss-limit days {result.halts} test day(s) the daily loss limit tripped")
     if result.paired is not None:
         lines += ["", format_paired(result.paired)]
     return "\n".join(lines)

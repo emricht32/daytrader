@@ -192,9 +192,13 @@ adaptation (minute bars, these costs, this fill model) works.
 **Compare with `--paired`, not two verdicts.** `backtest --paired` (and `walkforward
 --paired`) runs the rule and its benchmark on the same days from the same starting cash,
 after the same costs, and reports each arm's return, trades, days invested and turnover,
-plus the mean daily net-return difference with its t-statistic and 95% interval. Its
-verdict is RULE BEATS BENCHMARK only if that interval is above zero (20+ matched days,
-complete data). A plain verdict is labelled **GO (absolute)**: on a market where
+plus the mean daily net-return difference with its t-statistic and two 95% intervals: one
+treating days as independent, one from 5-day blocks (a difference that persists for a week
+isn't five independent observations). Its verdict is RULE BEATS BENCHMARK only if both
+intervals are above zero (20+ matched days, complete data). A trade held across sessions
+(a missed EOD exit) in either arm makes it INCOMPLETE: its P&L can't be dated in an
+intraday comparison. `backtest --against strategy.NAME.KEY=V` (repeatable) pairs the rule
+with that variant instead of the benchmark, e.g. one ablation against another. A plain verdict is labelled **GO (absolute)**: on a market where
 everything rises, the rule and "buy everything" both print GO, and the difference is zero.
 Don't pass the benchmark `--set` with `--paired`; it runs both arms itself.
 
@@ -235,7 +239,8 @@ Equity Market* (ORB on "stocks in play"). Each day:
    is the sum of close × volume over the day's minute bars. The prior close is the close
    of the session's final minute (15:59, or 12:59 on early-close days); a session whose
    bars stop early has none.
-2. **09:35:** the 09:30–09:34 bars must all be present, and the 09:34 close must be above
+2. **09:35:** exactly the 09:30–09:34 bars must be present (a pre-market bar never counts
+   toward them), and the 09:34 close must be above
    the 09:30 open. Relative volume = those five minutes' volume ÷ the average of the same
    five minutes over the previous 20 sessions (all 20 needed). Keep RVOL ≥ 2 and take
    the 10 highest.
@@ -339,9 +344,10 @@ without the trade-count and VWAP conditions. Everything else is the same.
 uv run daytrader fetch --symbols AAPL,...,SPY --start 2025-01-01 --end 2026-12-01 --out data/stocks101_v2.db
 C=configs/participation_momentum.toml
 uv run daytrader --config $C backtest data/stocks101_v2.db --paired                          # rule vs benchmark
-# ablations, to see which half does the work (each also --paired against the benchmark)
-uv run daytrader --config $C --set strategy.participation_momentum.use_vwap=false backtest data/stocks101_v2.db --paired
-uv run daytrader --config $C --set strategy.participation_momentum.use_trade_count=false backtest data/stocks101_v2.db --paired
+# ablations, to see which half does the work: the full rule against each half alone
+uv run daytrader --config $C backtest data/stocks101_v2.db --against strategy.participation_momentum.use_vwap=false
+uv run daytrader --config $C backtest data/stocks101_v2.db --against strategy.participation_momentum.use_trade_count=false
+# or ./run_ab.sh: checks the store, then runs A and B with these comparisons
 ```
 
 * **Trade count = prints, not orders.** One order can fill as many trades, and real order
@@ -383,7 +389,7 @@ return. That's **the same picks as A's benchmark**, so one benchmark run serves 
 ```sh
 C=configs/big_print_momentum.toml
 uv run daytrader --config $C backtest data/stocks101_v2.db --paired                        # rule vs benchmark (= A's)
-uv run daytrader --config $C --set strategy.big_print_momentum.rank_by=return backtest data/stocks101_v2.db --paired
+uv run daytrader --config $C backtest data/stocks101_v2.db --against strategy.big_print_momentum.rank_by=return  # ranking alone
 ```
 
 * **A big average can be one block trade.** A single prearranged cross moves the average
@@ -414,7 +420,8 @@ result can't shape it:
    expires, and nothing enters after 10:30. Flat at 15:55.
 
 **Benchmark:** the same basket without the gate (rules 1, 2 and 4). **Missing SPY data**
-(no complete SPY window, or SPY without VWAP) is not a bearish regime: neither arm enters
+(no complete SPY window, SPY without VWAP, or zero total SPY volume, which leaves its
+VWAP undefined) is not a bearish regime: neither arm enters
 that day, and the run reports how many days were skipped for it. So the arms differ only
 in the gate's value, never in data coverage.
 

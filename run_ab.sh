@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Strategies A and B on the format 2 store, each --paired against their shared benchmark,
-# plus the ablations. Checks the store first (HANDOFF_STRATEGIES_REVIEW.md "Next run"):
+# plus direct ablation comparisons (--against). Checks the store first (HANDOFF_STRATEGIES_REVIEW.md "Next run"):
 # exactly the run_research.sh symbols plus SPY, format 2, trade counts and VWAP on every bar.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -21,34 +21,59 @@ U=$(sed -n '/^U=/,/NOW$/p' run_research.sh | sed 's/^U=//' | tr -d '\\\n ')
 retry $DT fetch --symbols "$U,SPY" --start 2025-01-01 --end 2026-12-01 --out $DB | tee "$OUT/fetch.txt"
 
 # ---- store check: stop before any run if the data is wrong ----
-.venv/bin/python - "$DB" "$U,SPY" <<'PY' | tee "$OUT/store_check.txt"
+# Coverage is checked from the REQUESTED list: a symbol recorded as fetched with zero bars
+# fails, and so does one that misses >2% of the store's sessions. To accept a documented
+# gap (say, a later IPO), list it: ALLOW_PARTIAL=ARM,RIVN ./run_ab.sh
+.venv/bin/python - "$DB" "$U,SPY" "${ALLOW_PARTIAL:-}" 2025-01-01 2026-12-01 <<'PY' | tee "$OUT/store_check.txt"
 import sqlite3, sys
+from datetime import date
 from pathlib import Path
 from daytrader.feeds import BarStore
 
-path, wanted = Path(sys.argv[1]), set(sys.argv[2].split(","))
+path, wanted, allowed = Path(sys.argv[1]), sys.argv[2].split(","), set(filter(None, sys.argv[3].split(",")))
+start, end = sys.argv[4], sys.argv[5]
+problems = []
 with BarStore.open(path) as store:
-    print(f"format {store.format}, meta {store.meta}")
-    assert store.format == "2", "format 1 store: no trade counts; fetch into a new file"
+    meta = store.meta
+print(f"format {meta.get('format')}, meta {meta}")
+if meta.get("format") != "2":
+    problems.append("format 1 store: no trade counts; fetch into a new file")
+if (meta.get("start"), meta.get("end")) != (start, end):
+    problems.append(f"store covers {meta.get('start')}..{meta.get('end')}, wanted {start}..{end}")
 db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-have = {s for (s,) in db.execute("SELECT symbol FROM symbols")}
-missing, extra = sorted(wanted - have), sorted(have - wanted)
-print(f"{len(have)} symbols; missing {missing or 'none'}; unexpected {extra or 'none'}")
-rows = db.execute("SELECT symbol, COUNT(*), SUM(trades IS NULL), SUM(vwap IS NULL) FROM bars GROUP BY symbol").fetchall()
-holes = [(s, n, t, v) for s, n, t, v in rows if t or v]
-print(f"{sum(n for _, n, _, _ in rows):,} bars; symbols with bars lacking trades/vwap: {holes or 'none'}")
-sessions = db.execute("SELECT COUNT(*) FROM days").fetchone()[0]
-thin = sorted((n, s) for s, n, _, _ in rows if n < sessions * 300)  # well under 390 bars a session
-print(f"{sessions} sessions; symbols under 300 bars/session: {[(s, round(n / sessions)) for n, s in thin] or 'none'}")
-if missing or extra or holes:
-    sys.exit("store check FAILED: fix the store (a new --out file) before running A or B")
+sessions = [date.fromisoformat(d) for (d,) in db.execute("SELECT day FROM days ORDER BY day")]
+print(f"{len(sessions)} sessions, {sessions[0] if sessions else '-'}..{sessions[-1] if sessions else '-'}")
+extra = sorted({s for (s,) in db.execute("SELECT symbol FROM symbols")} - set(wanted))
+if extra:
+    problems.append(f"unexpected symbols (not requested): {extra}")
+# regular-session bars of one ET day share one UTC date, so ts / 86400 numbers sessions
+query = "SELECT COUNT(*), COUNT(DISTINCT ts / 86400), SUM(trades IS NULL), SUM(vwap IS NULL) FROM bars WHERE symbol = ?"
+for symbol in wanted:
+    bars, days, no_trades, no_vwap = db.execute(query, (symbol,)).fetchone()
+    if not bars:
+        problems.append(f"{symbol}: no bars")
+        continue
+    if no_trades or no_vwap:
+        problems.append(f"{symbol}: {no_trades} bars without trades, {no_vwap} without VWAP")
+    if days < 0.98 * len(sessions) and symbol not in allowed:
+        problems.append(f"{symbol}: {days} of {len(sessions)} sessions")
+    if days < 0.98 * len(sessions) or bars < days * 300:
+        print(f"  note {symbol}: {bars:,} bars on {days} sessions ({bars / days:.0f}/session)")
+print(f"{len(wanted)} requested symbols checked")
+if problems:
+    print("store check FAILED:", *problems, sep="\n  ")
+    sys.exit(1)
+print("store check passed")
 PY
 
 A=configs/participation_momentum.toml
 B=configs/big_print_momentum.toml
-run a_paired          $DT --config $A backtest $DB --paired
-run a_count_only      $DT --config $A --set strategy.participation_momentum.use_vwap=false backtest $DB --paired
-run a_vwap_only       $DT --config $A --set strategy.participation_momentum.use_trade_count=false backtest $DB --paired
-run b_paired          $DT --config $B backtest $DB --paired
-run b_rank_by_return  $DT --config $B --set strategy.big_print_momentum.rank_by=return backtest $DB --paired
+P=strategy.participation_momentum
+run a_paired            $DT --config $A backtest $DB --paired
+# A: both conditions vs each one alone (which half does the work?)
+run a_vs_count_only     $DT --config $A backtest $DB --against $P.use_vwap=false
+run a_vs_vwap_only      $DT --config $A backtest $DB --against $P.use_trade_count=false
+run b_paired            $DT --config $B backtest $DB --paired
+# B: size rank vs return rank at the same 1.5x threshold (the ranking's effect alone)
+run b_vs_rank_by_return $DT --config $B backtest $DB --against strategy.big_print_momentum.rank_by=return
 echo "saved in $OUT" >&2

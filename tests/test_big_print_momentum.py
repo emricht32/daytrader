@@ -114,6 +114,15 @@ def test_rule_and_benchmark_need_the_same_history():
     assert picked(BigPrintMomentum(), bars) == [] and picked(BigPrintMomentum(BENCHMARK), bars) == []
 
 
+def test_a_zero_print_prior_morning_gates_both_arms():
+    """Recheck 6: all timestamps present, one prior morning with no shares or prints. The
+    rule skipped AAA (no trade size that day) but the benchmark bought it."""
+    silent = DAYS[5]
+    bars = [replace(b, volume=0, trades=0) if b.ts.date() == silent and b.ts.hour < 10 else b for b in history("AAA")]
+    bars += morning("AAA", trades=4)
+    assert picked(BigPrintMomentum(), bars) == [] and picked(BigPrintMomentum(BENCHMARK), bars) == []
+
+
 def test_rank_by_return_ablation_keeps_the_threshold_and_changes_only_the_ranking():
     symbols = [f"S{n}" for n in range(1, 8)]
     bars = history(*symbols) + [b for n, s in enumerate(symbols, start=1) for b in morning(s, end=100 + n / 10, trades=n)]
