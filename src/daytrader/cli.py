@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from functools import partial
 from pathlib import Path
+from time import monotonic
 from typing import TextIO
 
 from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings
@@ -84,10 +86,16 @@ def _print_backtest(settings: Settings, bars, journal: str | None) -> None:
 def _walkforward(args: argparse.Namespace, settings: Settings) -> None:
     from daytrader.walkforward import format_walk_forward, parse_grid, walk_forward
 
+    started = monotonic()
+
+    def progress(line: str) -> None:  # stderr, so stdout stays just the report
+        print(f"[{(monotonic() - started) / 60:5.1f} min] {line}", file=sys.stderr, flush=True)
+
     with _bar_source(args.data) as source:
         result = walk_forward(
             settings, source, parse_grid(args.grid, settings.active_config),
             train_days=args.train_days, test_days=args.test_days, min_train_trades=args.min_train_trades,
+            progress=progress,
         )
     print(format_walk_forward(result))
 

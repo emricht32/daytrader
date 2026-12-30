@@ -13,7 +13,7 @@ from daytrader.market import trading_day
 from daytrader.metrics import summarize
 from daytrader.runner import BacktestResult
 from daytrader.strategies.orb import OrbConfig
-from daytrader.walkforward import parse_grid, walk_forward, windows
+from daytrader.walkforward import format_walk_forward, parse_grid, walk_forward, windows
 
 from helpers import make_bar
 
@@ -95,6 +95,17 @@ def test_each_run_sees_only_its_own_days():
     assert fake.calls == expected
 
 
+def test_progress_reports_each_window_as_it_finishes():
+    lines: list[str] = []
+    result = run_fake(FakeBacktest(), progress=lines.append)
+    total = len(result.windows)
+    assert total > 1 and len(lines) == total
+    report_lines = format_walk_forward(result).splitlines()
+    for number, (line, window) in enumerate(zip(lines, result.windows), start=1):
+        assert line.startswith(f"window {number}/{total}  train {window.window.train[0]}..")
+        assert line.removeprefix(f"window {number}/{total}  ") in report_lines  # same line as the final report
+
+
 def test_a_window_with_too_few_training_trades_is_not_traded():
     result = run_fake(FakeBacktest(train_trades=5), min_train_trades=20)
     assert all(w.chosen is None and w.test is None for w in result.windows)
@@ -154,6 +165,8 @@ def test_cli_prints_each_window_and_the_out_of_sample_verdict(tmp_path, capsys):
     save_csv(synthetic_bars(["AAA"], 60, seed=5), csv)
     main(["walkforward", str(csv), "--train-days", "40", "--test-days", "20", "--min-train-trades", "1",
           "--grid", "reward_risk=1.5,3"])
-    out = capsys.readouterr().out
-    assert "train 2026-01-05..2026-03-03" in out
-    assert "OUT-OF-SAMPLE" in out and "Verdict" in out
+    captured = capsys.readouterr()
+    assert "train 2026-01-05..2026-03-03" in captured.out
+    assert "OUT-OF-SAMPLE" in captured.out and "Verdict" in captured.out
+    assert "window 1/1  train 2026-01-05..2026-03-03" in captured.err  # progress on stderr, not in the report
+    assert "window 1/" not in captured.out

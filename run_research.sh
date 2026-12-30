@@ -10,7 +10,12 @@ DT=.venv/bin/daytrader   # run directly, not through uv, so the memory figure is
 OUT=results/$(date +%Y%m%d-%H%M); mkdir -p "$OUT" data
 if [ "$(uname)" = Darwin ]; then TIMEIT=(/usr/bin/time -l); else TIMEIT=(/usr/bin/time -v); fi
 retry() { for n in 1 2 3 4 5 6; do "$@" && return 0; echo "attempt $n failed, retrying in 90s" >&2; sleep 90; done; return 1; }
-timed() { local name=$1; shift; "${TIMEIT[@]}" "$@" > "$OUT/$name.txt" 2> "$OUT/$name.time"; cat "$OUT/$name.txt"; }
+# stdout (the report) and stderr (progress, timing) both stream live and are saved
+timed() {
+  local name=$1; shift
+  echo "== $name: started $(date +%H:%M) ==" >&2
+  "${TIMEIT[@]}" "$@" 2> >(tee "$OUT/$name.time" >&2) | tee "$OUT/$name.txt"
+}
 
 # ---- Step 1a: S1, SPY last half hour ----
 retry $DT fetch --symbols SPY --start 2016-01-01 --end 2026-12-01 --adjustment all --out data/spy.db
@@ -38,8 +43,9 @@ C=configs/rvol_orb.toml
 timed s2_rule      $DT --config $C backtest data/stocks100.db
 timed s2_benchmark $DT --config $C --set strategy.rvol_orb.volume_filter=false backtest data/stocks100.db
 
-# Slowest step, last (possibly hours): ORB 3x3 walk-forward on 100 symbols.
-# Ctrl-C is safe here: everything above is already saved.
+# Slowest step, last: ORB 3x3 walk-forward on 100 symbols, ~40 full passes over the data
+# (roughly 30-90 min). Prints one "window i/N" line per window. Ctrl-C is safe here:
+# everything above is already saved.
 timed orb100_walkforward $DT walkforward data/stocks100.db --grid range_minutes=5,15,30 --grid reward_risk=1.5,2,3
 
 echo; echo "== summary =="; grep -H "Verdict" "$OUT"/*.txt || true

@@ -82,11 +82,14 @@ def walk_forward(
     test_days: int,
     min_train_trades: int = 20,
     backtest: Backtest | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> WalkForwardResult:
     """``bars``: a ``BarSource`` (read per run) or plain bars (held in memory).
     ``backtest`` replaces EVERY run, train and test (tests inject fakes). By default,
-    train runs are fresh backtests and test runs continue one shared account."""
+    train runs are fresh backtests and test runs continue one shared account.
+    ``progress`` gets one line per finished window ("window 3/18 ...")."""
     source = bars if isinstance(bars, BarSource) else MemoryBars(bars)
+    varied = _varied(grid)
 
     with Journal(mode="backtest") as account:
         train_backtest = backtest or run_backtest
@@ -97,20 +100,24 @@ def walk_forward(
             return run_one(settings.with_active_config(config), source.bars(days[0], days[-1]))
 
         results, test_trades, unresolved, late = [], [], 0, 0
-        for window in windows(source.days(), train_days=train_days, test_days=test_days):
+        spans = windows(source.days(), train_days=train_days, test_days=test_days)
+        for number, window in enumerate(spans, start=1):
             scored = [(run(config, window.train, train_backtest).report, config) for config in grid]
             eligible = [(r, config) for r, config in scored if r.trades >= min_train_trades and not _incomplete(r)]
-            if not eligible:
-                results.append(WindowResult(window, None, None, None))
-                continue
-            train, chosen = max(eligible, key=lambda pair: (pair[0].profit_factor, pair[0].net_pnl))  # ties: grid order
-            test = run(chosen, window.test, test_backtest)
-            test_trades += test.trades
-            unresolved, late = unresolved + test.report.unresolved, late + test.report.late_held_bars
-            results.append(WindowResult(window, chosen, train, test.report))
+            if eligible:
+                train, chosen = max(eligible, key=lambda pair: (pair[0].profit_factor, pair[0].net_pnl))  # ties: grid order
+                test = run(chosen, window.test, test_backtest)
+                test_trades += test.trades
+                unresolved, late = unresolved + test.report.unresolved, late + test.report.late_held_bars
+                result = WindowResult(window, chosen, train, test.report)
+            else:
+                result = WindowResult(window, None, None, None)
+            results.append(result)
+            if progress is not None:
+                progress(f"window {number}/{len(spans)}  {_window_line(result, varied, min_train_trades)}")
 
     report = summarize(test_trades, settings.paper.starting_cash, unresolved=unresolved, late_held_bars=late)
-    return WalkForwardResult(tuple(results), report, _varied(grid), min_train_trades)
+    return WalkForwardResult(tuple(results), report, varied, min_train_trades)
 
 
 def parse_grid[T](specs: Sequence[str], base: T) -> list[T]:
@@ -133,18 +140,20 @@ def parse_grid[T](specs: Sequence[str], base: T) -> list[T]:
 
 def format_walk_forward(result: WalkForwardResult) -> str:
     lines = ["Walk-forward: settings picked on each TRAIN span, then traded once on the TEST span after it.", ""]
-    for w in result.windows:
-        span = f"train {w.window.train[0]}..{w.window.train[-1]}  test {w.window.test[0]}..{w.window.test[-1]}"
-        if w.chosen is None:
-            lines.append(f"{span}  skipped: no setting had {result.min_train_trades}+ training trades")
-            continue
-        lines.append(
-            f"{span}  {_describe(w.chosen, result.varied)}  "
-            f"train PF {w.train.profit_factor:.2f} (n={w.train.trades})  "
-            f"test PF {w.test.profit_factor:.2f} (n={w.test.trades}) ${w.test.net_pnl:+,.2f}"
-        )
+    lines += [_window_line(w, result.varied, result.min_train_trades) for w in result.windows]
     lines += ["", "OUT-OF-SAMPLE (test spans only; the number to trust)", format_report(result.report)]
     return "\n".join(lines)
+
+
+def _window_line(w: WindowResult, varied: tuple[str, ...], min_train_trades: int) -> str:
+    span = f"train {w.window.train[0]}..{w.window.train[-1]}  test {w.window.test[0]}..{w.window.test[-1]}"
+    if w.chosen is None:
+        return f"{span}  skipped: no setting had {min_train_trades}+ training trades"
+    return (
+        f"{span}  {_describe(w.chosen, varied)}  "
+        f"train PF {w.train.profit_factor:.2f} (n={w.train.trades})  "
+        f"test PF {w.test.profit_factor:.2f} (n={w.test.trades}) ${w.test.net_pnl:+,.2f}"
+    )
 
 
 def _number(name: str, text: str) -> object:
