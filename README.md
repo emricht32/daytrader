@@ -287,6 +287,8 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
    out-of-sample verdict says GO. **First real run (AAPL, MSFT, NVDA, AMD, META, 2025-01
    to 2026-12, 3×3 grid): NO-GO.** 316 out-of-sample trades, PF 0.75, −$7.74 per trade.
    That run predates the validation-review fixes; re-run before reading anything new into it.
+   Research strategies 1-2 are built; 3-5 are next. State, specs, data blockers and the
+   scaling plan: `HANDOFF_STRATEGIES.md`.
 4. (done) MCP server: `status`, `pnl`, `pause`, `resume`, `flatten_all` (`daytrader mcp`)
 5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
 6. Optional: once-a-day LLM journal review (a few thousand tokens per day)
