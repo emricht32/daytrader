@@ -3,8 +3,6 @@
 from dataclasses import replace
 from datetime import date
 
-import pytest
-
 from daytrader.brokers import PaperBroker, PaperConfig
 from daytrader.journal import Journal
 from daytrader.market import is_trading_day

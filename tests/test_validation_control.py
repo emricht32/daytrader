@@ -3,8 +3,6 @@
 import asyncio
 import sqlite3
 
-import pytest
-
 from daytrader.config import Settings
 from daytrader.control import Inbox, apply_command
 from daytrader.journal import Journal
