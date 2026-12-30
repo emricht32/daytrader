@@ -42,7 +42,6 @@ def test_manual_flatten_waits_for_post_request_bar(tmp_path):
         assert (trade.exit_reason, trade.closed_at) == ("manual", bars[1].ts)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="status combines positions and cash from different commits")
 def test_status_is_one_committed_account_state(tmp_path, monkeypatch):
     path = tmp_path / "paper.db"
     with Journal(path) as writer:

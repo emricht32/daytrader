@@ -5,13 +5,19 @@
 seconds for the session to apply it. No tool here can open a position, change a risk
 limit or reach a real broker: the worst it can do is stop trading and exit.
 
-Prices are the journal's saved marks, refreshed every minute by a live session.
+Prices are the journal's saved marks, checkpointed about once a minute by a live session.
+Each position carries its own ``mark_at``: a symbol with no recent bar keeps an old mark,
+so ``as_of`` (the last minute the session closed) says nothing about price freshness.
+Every journal value in one reply comes from a single committed state; ``session_running``
+and ``queued_commands`` are observed separately (lock file, inbox).
 """
 
 from __future__ import annotations
 
+import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -30,7 +36,7 @@ _CONTROL_DOCS = {  # one tool per inbox command; a new command without a doc fai
 
 def read_status(journal_path: str | Path) -> dict:
     running = in_use(journal_path)
-    with Journal.read_only(journal_path) as journal:
+    with _reading(journal_path) as journal:
         positions = journal.open_positions()
         session = journal.last_session()
         resume_point = journal.resume_point()
@@ -38,7 +44,7 @@ def read_status(journal_path: str | Path) -> dict:
             "session_running": running,
             "paused": journal.paused(),
             "halted": bool(session and session[2]),
-            "as_of": resume_point.astimezone(ET).strftime("%Y-%m-%d %H:%M ET") if resume_point else None,
+            "as_of": _et(resume_point),
             "equity": _money(_equity(journal, positions)),
             "positions": [_position(p) for p in positions],
             "queued_commands": len(_pending(journal_path)),
@@ -46,7 +52,8 @@ def read_status(journal_path: str | Path) -> dict:
 
 
 def read_pnl(journal_path: str | Path) -> dict:
-    with Journal.read_only(journal_path) as journal:
+    """P&L of the latest session day the journal has (``day``; not necessarily today) and since the start."""
+    with _reading(journal_path) as journal:
         positions = journal.open_positions()
         session = journal.last_session()
         equity = _equity(journal, positions)
@@ -102,12 +109,12 @@ def build_server(journal_path: str | Path):
 
     @server.tool(annotations=read_only)
     def status() -> dict:
-        """Paper session: running?, paused/halted, equity, open positions with marks (<= ~1 min old)."""
+        """Paper session: running?, paused/halted, equity, open positions with marks (each with its own mark_at)."""
         return read_status(journal_path)
 
     @server.tool(annotations=read_only)
     def pnl() -> dict:
-        """Today's and total P&L plus today's closed trades."""
+        """P&L of the latest session day (the `day` field; may not be today), total P&L, and that day's closed trades."""
         return read_pnl(journal_path)
 
     for command in COMMANDS:
@@ -129,6 +136,23 @@ def serve(journal_path: str | Path) -> None:
     build_server(journal_path).run()  # stdio
 
 
+@contextmanager
+def _reading(journal_path: str | Path) -> Iterator[Journal]:
+    """The journal, read-only, inside one read transaction."""
+    with Journal.read_only(journal_path) as journal:
+        try:
+            with journal.snapshot():
+                yield journal
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK:
+                raise RuntimeError(
+                    f"{journal_path} has an unfinished write from a session that stopped mid-commit; a "
+                    "read-only reader can't roll it back. Start `daytrader paper` once (it recovers the "
+                    "journal on open), then ask again."
+                ) from exc
+            raise
+
+
 def _equity(journal: Journal, positions: list[Position]) -> float:
     return journal.cash(journal.starting_cash() or 0.0) + sum(p.unrealized for p in positions)
 
@@ -144,8 +168,13 @@ def _position(p: Position) -> dict:
     return {
         "symbol": p.symbol, "side": p.side.name, "qty": p.qty,
         "entry": _price(p.entry_price), "stop": _price(p.stop), "target": _price(p.target), "mark": _price(p.mark),
+        "mark_at": _et(p.marked_at),
         "unrealized": _money(p.unrealized), "exit_requested": p.exit_requested,
     }
+
+
+def _et(moment: datetime | None) -> str | None:
+    return moment.astimezone(ET).strftime("%Y-%m-%d %H:%M ET") if moment else None
 
 
 def _money(value: float) -> float:

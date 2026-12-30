@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 
 
@@ -46,6 +46,11 @@ class Bar:
             raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: OHLC {prices}")
         if not (math.isfinite(self.volume) and self.volume >= 0):
             raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: volume {self.volume!r}")
+
+    @property
+    def end(self) -> datetime:
+        """When the bar's close printed (and became known)."""
+        return self.ts + timedelta(minutes=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +110,7 @@ class Position:
     entry_commission: float = 0.0
     exit_requested: str | None = None
     exit_requested_at: datetime | None = None
+    marked_at: datetime | None = None  # end of the bar whose close is ``mark`` (None: unknown)
 
     @property
     def unrealized(self) -> float:

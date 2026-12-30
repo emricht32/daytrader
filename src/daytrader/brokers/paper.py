@@ -126,7 +126,7 @@ class PaperBroker:
         else:
             hit = _exit_hit(position, bar)
         if hit is None:
-            self._positions[bar.symbol] = replace(position, mark=bar.close)
+            self._positions[bar.symbol] = replace(position, mark=bar.close, marked_at=bar.end)
         else:
             price, reason, market = hit
             self._close(position, price, bar.ts, reason, market=market)
@@ -157,6 +157,7 @@ class PaperBroker:
             opened_at=bar.ts,
             mark=bar.close,
             entry_commission=commission,
+            marked_at=bar.end,
         )
 
     def _close(self, position: Position, price: float, ts: datetime, reason: str, *, market: bool) -> None:

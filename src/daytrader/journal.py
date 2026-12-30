@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import fcntl
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import IO
@@ -45,7 +46,7 @@ CREATE TABLE IF NOT EXISTS positions (
     symbol TEXT PRIMARY KEY, side TEXT NOT NULL, qty INTEGER NOT NULL,
     entry_price REAL NOT NULL, stop REAL NOT NULL, target REAL NOT NULL,
     opened_at TEXT NOT NULL, mark REAL NOT NULL, entry_commission REAL NOT NULL,
-    exit_requested TEXT, exit_requested_at TEXT
+    exit_requested TEXT, exit_requested_at TEXT, marked_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     day TEXT PRIMARY KEY, start_equity REAL NOT NULL, halted INTEGER NOT NULL
@@ -55,9 +56,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 _POSITION_COLUMNS = (
     "symbol", "side", "qty", "entry_price", "stop", "target",
-    "opened_at", "mark", "entry_commission", "exit_requested", "exit_requested_at",
+    "opened_at", "mark", "entry_commission", "exit_requested", "exit_requested_at", "marked_at",
 )
-_ADDED_COLUMNS = {"positions": {"exit_requested_at": "TEXT"}}  # newer than the first schema
+_ADDED_COLUMNS = {"positions": {"exit_requested_at": "TEXT", "marked_at": "TEXT"}}  # newer than the first schema
 
 
 class Journal:
@@ -154,6 +155,17 @@ class Journal:
     def __enter__(self) -> Journal:
         return self
 
+    @contextmanager
+    def snapshot(self) -> Iterator[Journal]:
+        """Every read inside sees ONE committed state, even while the session commits
+        between them. Keep it short: in the default rollback-journal mode it holds a shared
+        lock, which makes the session's next commit wait (up to its busy timeout)."""
+        self._db.execute("BEGIN")
+        try:
+            yield self
+        finally:
+            self._db.rollback()
+
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
@@ -187,7 +199,7 @@ class Journal:
                     (
                         p.symbol, p.side.name, p.qty, p.entry_price, p.stop, p.target,
                         p.opened_at.isoformat(), p.mark, p.entry_commission, p.exit_requested,
-                        p.exit_requested_at.isoformat() if p.exit_requested_at else None,
+                        _iso(p.exit_requested_at), _iso(p.marked_at),
                     )
                     for p in positions
                 ],
@@ -246,6 +258,7 @@ class Journal:
                 opened_at=datetime.fromisoformat(row["opened_at"]), mark=row["mark"],
                 entry_commission=row["entry_commission"], exit_requested=row["exit_requested"],
                 exit_requested_at=_parse_time(_optional(row, "exit_requested_at")),
+                marked_at=_parse_time(_optional(row, "marked_at")),
             )
             for row in rows
         ]
@@ -273,6 +286,10 @@ def _optional(row: sqlite3.Row, column: str) -> object:
 
 def _parse_time(value: object) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
 
 
 def in_use(journal_path: str | Path) -> bool:

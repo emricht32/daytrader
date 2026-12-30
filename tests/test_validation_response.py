@@ -1,11 +1,15 @@
 """Guards added with the fixes for HANDOFF_VALIDATION_REVIEW.md, beyond its own counterexamples."""
 
+import shutil
 import sqlite3
 from datetime import timedelta
+
+import pytest
 
 from daytrader.config import Settings
 from daytrader.control import Inbox, SessionControl, apply_command
 from daytrader.journal import Journal
+from daytrader.mcp_server import read_status
 from daytrader.runner import build_engine
 
 from helpers import MONDAY, at, make_bar
@@ -99,3 +103,38 @@ def test_command_is_applied_once_while_its_acknowledgement_retries(tmp_path):
         engine.on_bar(make_bar("10:01", 103, 103, 103, 103))
         engine.close_due(at("10:03"))
         assert [(t.exit_reason, t.closed_at) for t in engine.trades] == [("manual", at("10:01"))]
+
+
+# -- W7 / W8: status explains a crashed writer and dates each mark ---------------------
+
+
+def test_status_reports_each_marks_own_time_next_to_the_checkpoint_time(tmp_path):
+    path = tmp_path / "paper.db"
+    with Journal(path) as journal:
+        engine = holding(journal)
+        engine.close_due(at("10:00"))  # feed silent since 09:46: the checkpoint moves, the mark doesn't
+        status = read_status(path)
+    assert status["as_of"] == "2026-01-05 09:58 ET"
+    assert [p["mark_at"] for p in status["positions"]] == ["2026-01-05 09:47 ET"]
+
+
+def test_status_explains_an_unfinished_write_instead_of_a_bare_readonly_error(tmp_path):
+    src, crashed = tmp_path / "paper.db", tmp_path / "crashed.db"
+    with Journal(src) as journal:
+        holding(journal)
+    # Copy the journal mid-commit (after SQLite synced its rollback journal): what a crash leaves.
+    db = sqlite3.connect(src)
+    db.execute("PRAGMA cache_size=2")
+    db.execute("CREATE TABLE filler (x)")
+    db.executemany("INSERT INTO filler VALUES (?)", [("a" * 500,)] * 200)
+    db.commit()
+    db.execute("BEGIN")
+    db.execute("UPDATE filler SET x = 'b' || x")  # touches every page: the cache must spill
+    shutil.copy(src, crashed)
+    shutil.copy(f"{src}-journal", f"{crashed}-journal")
+    db.rollback()
+    db.close()
+    with pytest.raises(RuntimeError, match="unfinished write.*Start `daytrader paper` once"):
+        read_status(crashed)
+    Journal(crashed).close()  # what starting a session does first: a writer rolls it back
+    assert [p["symbol"] for p in read_status(crashed)["positions"]] == ["TEST"]
