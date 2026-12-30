@@ -7,6 +7,7 @@
 #             history before the first trade, and SIP volume (the fetch default).
 
 [risk]
+entry_ttl_minutes = 1      # next bar or nothing: fill at its open (or at the limit inside it), else expire
 enforce_pdt = false        # measure the rule; a < $25k account gets 3 day trades per 5 days
 max_open_positions = 10
 max_trades_per_day = 10

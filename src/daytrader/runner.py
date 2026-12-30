@@ -61,19 +61,28 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
 
 
 def run_backtest(
-    settings: Settings, bars: Iterable[Bar], journal_path: str | Path = MEMORY, *, account: Journal | None = None
+    settings: Settings,
+    bars: Iterable[Bar],
+    journal_path: str | Path = MEMORY,
+    *,
+    account: Journal | None = None,
+    warmup: Iterable[Bar] = (),
 ) -> BacktestResult:
     """``account``: an open backtest journal to CONTINUE (cash, executed-entry history for
     the PDT and per-day limits, session state) instead of starting a fresh account. The
-    report covers only this run's trades."""
+    report covers only this run's trades. ``warmup``: earlier bars shown to the strategy
+    only, orders off (``Engine.warm_up``), so its lookbacks start full."""
     if account is not None:
-        return _backtest(settings, bars, account, resume=True)
+        return _backtest(settings, bars, account, resume=True, warmup=warmup)
     with Journal(journal_path, mode="backtest") as journal:
-        return _backtest(settings, bars, journal, resume=False)
+        return _backtest(settings, bars, journal, resume=False, warmup=warmup)
 
 
-def _backtest(settings: Settings, bars: Iterable[Bar], journal: Journal, *, resume: bool) -> BacktestResult:
+def _backtest(
+    settings: Settings, bars: Iterable[Bar], journal: Journal, *, resume: bool, warmup: Iterable[Bar]
+) -> BacktestResult:
     engine = build_engine(settings, journal, resume=resume)
+    engine.warm_up(warmup)
     engine.run(bars)
     return BacktestResult(
         summarize(

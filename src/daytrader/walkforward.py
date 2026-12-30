@@ -16,6 +16,16 @@ Train spans may reuse earlier test days; test spans never overlap.
 
 Each run reads only its own days from ``bars``. With a ``BarStore`` that's a fresh read
 from disk per run, so the history is never held in memory.
+
+Every run builds a fresh strategy, so before it trades, the strategy is shown up to
+``warmup_days`` source days before the run's first day, orders off (``Engine.warm_up``).
+Lookbacks (20-session baselines, a monthly universe) are then as full on a span's first day
+as in one continuous replay, instead of silently empty until they refill.
+
+``benchmark``: the strategy's control switch (``strategies.benchmark_switch``). It is never
+tuned. Each window's chosen settings ALSO trade the test span with the switch flipped, in a
+second account from the same starting cash, and the two test records are compared day by
+day (``paired``). Windows the rule skips are skipped by the benchmark too.
 """
 
 from __future__ import annotations
@@ -30,10 +40,13 @@ from daytrader.config import Settings, override, toml_value
 from daytrader.feeds.store import BarSource, MemoryBars
 from daytrader.journal import Journal
 from daytrader.metrics import Report, format_report, summarize, verdict
-from daytrader.models import Bar
+from daytrader.models import Bar, Trade
+from daytrader.paired import Paired, compare, format_paired
+from daytrader.strategies import benchmark_switch
 from daytrader.runner import BacktestResult, run_backtest
 
-Backtest = Callable[[Settings, Iterable[Bar]], BacktestResult]
+Backtest = Callable[..., BacktestResult]  # (settings, bars, *, warmup) -> result
+WARMUP_DAYS = 50  # covers 20-session lookbacks and a monthly universe frozen up to ~22 sessions earlier
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +69,8 @@ class WalkForwardResult:
     report: Report  # test-day trades only
     varied: tuple[str, ...]  # grid fields that take more than one value
     min_train_trades: int
+    trades: tuple[Trade, ...] = ()  # the test-day trades the report summarizes, in order
+    paired: Paired | None = None  # rule vs benchmark on the traded test days; None: no benchmark run
 
     @property
     def verdict(self) -> str:
@@ -83,24 +98,40 @@ def walk_forward(
     min_train_trades: int = 20,
     backtest: Backtest | None = None,
     progress: Callable[[str], None] | None = None,
+    warmup_days: int = WARMUP_DAYS,
+    benchmark: tuple[str, object] | None = None,
 ) -> WalkForwardResult:
     """``bars``: a ``BarSource`` (read per run) or plain bars (held in memory).
-    ``backtest`` replaces EVERY run, train and test (tests inject fakes). By default,
-    train runs are fresh backtests and test runs continue one shared account.
-    ``progress`` gets one line per finished window ("window 3/18 ...")."""
+    ``backtest`` replaces EVERY run, train and test (tests inject fakes); it's called as
+    ``backtest(settings, bars, warmup=...)``. By default, train runs are fresh backtests and
+    test runs continue one shared account. ``progress`` gets one line per finished window
+    ("window 3/18 ..."). ``warmup_days``: source days before each run shown to its strategy
+    with orders off (0: none)."""
+    if warmup_days < 0:
+        raise ValueError(f"warmup_days must be >= 0, got {warmup_days}")
     source = bars if isinstance(bars, BarSource) else MemoryBars(bars)
     varied = _varied(grid)
+    all_days = source.days()
+    index = {day: n for n, day in enumerate(all_days)}
 
-    with Journal(mode="backtest") as account:
+    if benchmark is not None and getattr(settings.active_config, benchmark[0]) == benchmark[1]:
+        raise ValueError(f"{benchmark[0]}={benchmark[1]} is already the benchmark; the paired run adds it itself")
+
+    with Journal(mode="backtest") as account, Journal(mode="backtest") as benchmark_account:
         train_backtest = backtest or run_backtest
         test_backtest = backtest or partial(run_backtest, account=account)
+        benchmark_backtest = backtest or partial(run_backtest, account=benchmark_account)
 
         def run(config: object, days: tuple[date, ...], run_one: Backtest) -> BacktestResult:
             # window days are a contiguous run of the source's days, so first..last is exactly them
-            return run_one(settings.with_active_config(config), source.bars(days[0], days[-1]))
+            start = index[days[0]]
+            before = all_days[max(0, start - warmup_days) : start]
+            warmup = source.bars(before[0], before[-1]) if before else ()
+            return run_one(settings.with_active_config(config), source.bars(days[0], days[-1]), warmup=warmup)
 
         results, test_trades, unresolved, late = [], [], 0, 0
-        spans = windows(source.days(), train_days=train_days, test_days=test_days)
+        benchmark_trades, benchmark_incomplete, traded_days = [], False, []
+        spans = windows(all_days, train_days=train_days, test_days=test_days)
         for number, window in enumerate(spans, start=1):
             scored = [(run(config, window.train, train_backtest).report, config) for config in grid]
             eligible = [(r, config) for r, config in scored if r.trades >= min_train_trades and not _incomplete(r)]
@@ -110,6 +141,11 @@ def walk_forward(
                 test_trades += test.trades
                 unresolved, late = unresolved + test.report.unresolved, late + test.report.late_held_bars
                 result = WindowResult(window, chosen, train, test.report)
+                if benchmark is not None:
+                    control = run(override(chosen, dict([benchmark])), window.test, benchmark_backtest)
+                    benchmark_trades += control.trades
+                    benchmark_incomplete |= _incomplete(control.report)
+                    traded_days += window.test
             else:
                 result = WindowResult(window, None, None, None)
             results.append(result)
@@ -117,18 +153,28 @@ def walk_forward(
                 progress(f"window {number}/{len(spans)}  {_window_line(result, varied, min_train_trades)}")
 
     report = summarize(test_trades, settings.paper.starting_cash, unresolved=unresolved, late_held_bars=late)
-    return WalkForwardResult(tuple(results), report, varied, min_train_trades)
+    paired = None
+    if benchmark is not None and traded_days:
+        incomplete = benchmark_incomplete or _incomplete(report)
+        paired = compare(test_trades, benchmark_trades, traded_days, settings.paper.starting_cash, incomplete=incomplete)
+    return WalkForwardResult(tuple(results), report, varied, min_train_trades, tuple(test_trades), paired)
 
 
 def parse_grid[T](specs: Sequence[str], base: T) -> list[T]:
     """``["range_minutes=5,15", "reward_risk=2,3"]`` -> every combination on top of
     ``base``, checked like the TOML config. No specs -> just ``base``."""
     axes: dict[str, list[object]] = {}
+    switch = benchmark_switch(base)
     for spec in specs:
         name, sep, values = spec.partition("=")
         name = name.strip()
         if not sep or not name or not values.strip():
             raise ValueError(f"--grid {spec!r}: expected NAME=V1,V2,...")
+        if switch is not None and name == switch[0]:
+            raise ValueError(
+                f"--grid {name}: that's the benchmark switch, not a setting to tune; "
+                "use --paired to compare the rule with its benchmark"
+            )
         if name in axes:
             raise ValueError(f"--grid {name} given more than once")
         parsed = [_number(name, text) for text in values.split(",")]
@@ -142,6 +188,8 @@ def format_walk_forward(result: WalkForwardResult) -> str:
     lines = ["Walk-forward: settings picked on each TRAIN span, then traded once on the TEST span after it.", ""]
     lines += [_window_line(w, result.varied, result.min_train_trades) for w in result.windows]
     lines += ["", "OUT-OF-SAMPLE (test spans only; the number to trust)", format_report(result.report)]
+    if result.paired is not None:
+        lines += ["", format_paired(result.paired)]
     return "\n".join(lines)
 
 

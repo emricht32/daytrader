@@ -46,9 +46,18 @@ def morning(symbol, day=TODAY, *, start=100.0, end=101.0, trades=10, vwap_offset
     return out
 
 
+def closing_bar(symbol, day, price=100.0, *, volume=10_000, trades=10, **_):
+    """The session's final minute (15:59): the prior close the liquidity filter needs."""
+    return Bar(symbol, et(day, time(15, 59)), price, price, price, price, volume, trades, price)
+
+
 def history(*symbols, days=DAYS[:-1], **kwargs):
-    """Flat mornings at 100 with 10 trades a bar: 300 trades is each window's baseline."""
-    return [b for day in days for symbol in symbols for b in morning(symbol, day, start=100.0, end=100.0, **kwargs)]
+    """Flat mornings at 100 with 10 trades a bar (300 trades is each window's baseline), and
+    each session's 15:59 closing bar."""
+    return [
+        b for day in days for symbol in symbols
+        for b in [*morning(symbol, day, start=100.0, end=100.0, **kwargs), closing_bar(symbol, day, **kwargs)]
+    ]
 
 
 def signals(strategy, bars):
@@ -118,9 +127,39 @@ def test_benchmark_drops_the_trade_count_and_vwap_conditions_only():
 
 def test_without_trade_counts_the_rule_stops_but_the_benchmark_runs():
     blind = [replace(b, trades=None, vwap=None) for b in history("AAA") + morning("AAA", trades=25)]
-    with pytest.raises(ValueError, match="trade count and VWAP"):
+    with pytest.raises(ValueError, match="participation_momentum needs each bar's trades"):
         picked(ParticipationMomentum(), blind)
     assert picked(ParticipationMomentum(BENCHMARK), blind) == ["AAA"]
+
+
+def test_an_ignored_symbol_without_trade_counts_never_stops_the_run():
+    spy = [replace(b, trades=None, vwap=None) for b in history("SPY") + morning("SPY", trades=25)]
+    assert picked(ParticipationMomentum(), spy + history("AAA") + morning("AAA", trades=25)) == ["AAA"]
+
+
+def test_rule_and_benchmark_need_the_same_history():
+    gap = DAYS[5]
+    bars = history("AAA", days=[d for d in DAYS[:-1] if d != gap]) + morning("AAA", gap, end=100.0, skip=("09:45",))
+    bars += morning("AAA", trades=25)
+    assert picked(ParticipationMomentum(), bars) == [] and picked(ParticipationMomentum(BENCHMARK), bars) == []
+
+
+@pytest.mark.parametrize(
+    ("ablation", "today", "drop", "expected"),
+    [
+        # trade count only: heavy trading, close BELOW VWAP; runs without VWAP data
+        ({"use_vwap": False}, {"trades": 25, "vwap_offset": 5.0}, "vwap", ["AAA"]),
+        # VWAP only: normal trading, close above VWAP; runs without trade counts
+        ({"use_trade_count": False}, {"trades": 10}, "trades", ["AAA"]),
+        ({"use_vwap": False}, {"trades": 10}, "vwap", []),  # the trade-count half still applies
+        ({"use_trade_count": False}, {"trades": 25, "vwap_offset": 5.0}, "trades", []),  # the VWAP half still applies
+    ],
+)
+def test_ablations_drop_one_condition_and_its_data_need(ablation, today, drop, expected):
+    bars = [replace(b, **{drop: None}) for b in history("AAA") + morning("AAA", **today)]
+    assert picked(ParticipationMomentum(ParticipationMomentumConfig(**ablation)), bars) == expected
+    with pytest.raises(ValueError, match=f"needs each bar's {drop}"):
+        picked(ParticipationMomentum(), bars)  # the full rule needs both
 
 
 # -- through the engine ----------------------------------------------------------------

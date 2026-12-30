@@ -101,3 +101,15 @@ def test_pdt_window_rolls_after_five_business_days():
     assert risk.evaluate(LONG, account(20_000), at("10:00", date(2026, 1, 9))).reason == "PDT limit"
     risk.start_day(date(2026, 1, 12), 20_000)  # next Monday: window is Tue..Mon
     assert risk.evaluate(LONG, account(20_000), at("10:00", date(2026, 1, 12))).approved
+
+
+def test_a_signal_whose_scheduled_exit_has_passed_is_rejected():
+    late = replace(LONG, exit_at=at("15:35"))
+    assert manager().evaluate(late, account(), at("15:35")).reason == "scheduled exit already passed"
+    assert manager().evaluate(late, account(), at("15:34")).approved
+
+
+def test_an_entry_can_never_fill_at_or_after_its_own_exit():
+    risk = manager(replace(NO_PDT, entry_ttl_minutes=5))
+    assert risk.entry_expiry(at("15:30")) == at("15:35")
+    assert risk.entry_expiry(at("15:30"), exit_at=at("15:31")) == at("15:31")  # only the 15:30 bar may fill it

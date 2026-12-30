@@ -5,6 +5,7 @@
 # Data:       fetch SPY with --adjustment all (dividends), or ex-dividend mornings look like drops.
 
 [risk]
+entry_ttl_minutes = 1      # next bar or nothing: fill at its open (or at the limit inside it), else expire
 # Measure the rule, not a < $25k account's PDT throttle (3 day trades per 5 days).
 # A real account under $25k could take at most 3 of these trades per 5 trading days.
 enforce_pdt = false

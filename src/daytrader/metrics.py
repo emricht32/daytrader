@@ -62,7 +62,10 @@ def verdict(report: Report) -> str:
         return f"NOT ENOUGH DATA: {report.trades} trades, need {MIN_TRADES}+ before trusting anything."
     if report.expectancy <= 0 or report.profit_factor < MIN_PROFIT_FACTOR:
         return f"NO-GO: needs positive expectancy and profit factor >= {MIN_PROFIT_FACTOR}."
-    return "GO for paper trading. Not live trading: paper results have to confirm this first."
+    return (
+        "GO (absolute) for paper trading. Not live trading: paper results have to confirm this first. "
+        "Absolute only: it says nothing about beating a benchmark (run --paired)."
+    )
 
 
 def format_report(report: Report, rejections: Counter[str] | None = None) -> str:

@@ -151,3 +151,49 @@ def test_daily_liquidity_finalizes_a_day_only_when_the_next_one_starts():
     assert liquidity.prior_close("A", DAYS[1]) is None  # DAYS[0] not final yet
     liquidity.observe(bar("A", DAYS[1], "09:30", 11, 11, 11, 11))
     assert liquidity.prior_close("A", DAYS[1]) == 10 and liquidity.median_dollar_volume("A", DAYS[1]) == 500
+
+
+def test_daily_liquidity_counts_only_the_regular_session():
+    """Review F5: after-hours volume alone changed S3's monthly pick."""
+    liquidity = DailyLiquidity(sessions=1)
+    for hhmm, volume in (("08:00", 9_000), ("09:30", 100), ("15:59", 50), ("16:00", 9_000), ("19:59", 9_000)):
+        liquidity.observe(bar("A", DAYS[0], hhmm, 10, 10, 10, 10, volume=volume))
+    liquidity.observe(bar("A", DAYS[1], "09:30", 11, 11, 11, 11))
+    assert liquidity.median_dollar_volume("A", DAYS[1]) == 1_500 and liquidity.prior_close("A", DAYS[1]) == 10
+
+
+def test_a_truncated_session_has_no_prior_close():
+    """Review F4: a prior session that stops at 09:34 isn't a close."""
+    liquidity = DailyLiquidity(sessions=1)
+    liquidity.observe(bar("A", DAYS[0], "09:34", 10, 10, 10, 10, volume=10_000))
+    liquidity.observe(bar("A", DAYS[1], "09:30", 11, 11, 11, 11))
+    assert liquidity.prior_close("A", DAYS[1]) is None
+    assert not liquidity.liquid("A", DAYS[1], min_price=0, min_dollar_volume=0)
+
+
+def test_an_early_close_ends_at_1259():
+    eve, after = date(2026, 11, 27), date(2026, 11, 30)  # day after Thanksgiving: 13:00 close
+    liquidity = DailyLiquidity(sessions=1)
+    for hhmm, price in (("12:59", 10), ("13:00", 99)):  # 13:00 is after the close
+        liquidity.observe(bar("A", eve, hhmm, price, price, price, price))
+    liquidity.observe(bar("A", after, "09:30", 11, 11, 11, 11))
+    assert liquidity.prior_close("A", after) == 10 and liquidity.median_dollar_volume("A", after) == 10_000
+
+
+def test_research_config_fills_on_the_next_bar_or_not_at_all():
+    """Review finding 3: an open that gaps above the entry cap must not fill a bar later.
+    Signal on the 09:40 close (100.8, stop 99.8): the cap is 100.9. The 09:41 bar opens and
+    stays above it; the 09:42 bar opens below it."""
+    from pathlib import Path
+
+    from daytrader.config import load_settings
+
+    gapped = {"09:41": bar("AAA", TODAY, "09:41", 101.5, 101.6, 101.2, 101.4),
+              "09:42": bar("AAA", TODAY, "09:42", 100.85, 100.9, 100.8, 100.85)}
+    today = [gapped.get(b.ts.strftime("%H:%M"), b) for b in opening_day("AAA", 15_000)]
+    bars = history("AAA") + today
+    research = load_settings(Path(__file__).parents[1] / "configs" / "rvol_orb.toml")
+    assert run_backtest(research, bars).trades == ()  # expired: next bar or nothing
+    patient = Settings(strategy="rvol_orb", risk=RiskConfig(enforce_pdt=False, entry_ttl_minutes=2))
+    (trade,) = run_backtest(patient, bars).trades
+    assert trade.opened_at == et(TODAY, time(9, 42))  # a 2-minute TTL lets it wait: a different execution rule

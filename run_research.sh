@@ -20,8 +20,7 @@ timed() {
 # ---- Step 1a: S1, SPY last half hour ----
 retry $DT fetch --symbols SPY --start 2016-01-01 --end 2026-12-01 --adjustment all --out data/spy.db
 C=configs/spy_momentum.toml
-timed s1_rule        $DT --config $C backtest data/spy.db
-timed s1_benchmark   $DT --config $C --set strategy.spy_momentum.require_positive_morning=false backtest data/spy.db
+timed s1_paired      $DT --config $C backtest data/spy.db --paired   # rule, benchmark and their daily difference
 timed s1_to_close    $DT --config $C --set strategy.spy_momentum.exit_at=15:59 --set risk.flatten_at=15:59 backtest data/spy.db
 
 # ---- Step 1b: ORB walk-forward re-run on the original 5 symbols (same command as the NO-GO run) ----
@@ -40,8 +39,7 @@ echo "fetch wall time: $(( $(date +%s) - start ))s" | tee -a "$OUT/fetch100.txt"
 ls -lh data/stocks100.db | tee "$OUT/store_size.txt"
 
 C=configs/rvol_orb.toml
-timed s2_rule      $DT --config $C backtest data/stocks100.db
-timed s2_benchmark $DT --config $C --set strategy.rvol_orb.volume_filter=false backtest data/stocks100.db
+timed s2_paired    $DT --config $C backtest data/stocks100.db --paired   # rule, benchmark and their daily difference
 
 # Slowest step, last: ORB 3x3 walk-forward on 100 symbols, ~40 full passes over the data
 # (roughly 30-90 min). Prints one "window i/N" line per window. Ctrl-C is safe here:

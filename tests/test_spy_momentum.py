@@ -79,10 +79,19 @@ def test_early_close_days_are_skipped_but_their_close_is_the_next_prior_close():
     assert decided == at("15:30", date(2026, 11, 30))  # Black Friday itself: no entry
 
 
-def test_missing_1529_bar_decides_at_the_first_later_bar():
+def test_missing_1529_bar_skips_the_day():
     bars = session(FRIDAY) + session(MONDAY, {"09:59": 101}, skip=["15:29"])
-    ((decided, _),) = signals(SpyLastHalfHour(), bars)
-    assert decided == at("15:31", MONDAY)
+    assert signals(SpyLastHalfHour(), bars) == []  # no late entry at 15:31
+
+
+def test_never_buys_after_its_own_exit(tmp_path):
+    """Review finding 3: with 15:29-15:38 missing it used to decide at 15:40 and, with
+    exit_at 15:35, buy at 15:40 and sell at 15:41."""
+    path = tmp_path / "s.toml"
+    path.write_text('[risk]\nenforce_pdt = false\n[strategy]\nname = "spy_momentum"\n[strategy.spy_momentum]\nexit_at = "15:35"\n')
+    gap = [f"15:{m:02d}" for m in range(29, 39)]
+    bars = session(FRIDAY) + session(MONDAY, {"09:59": 101}, skip=gap)
+    assert run_backtest(load_settings(path), bars).trades == ()
 
 
 def test_other_symbols_are_ignored():

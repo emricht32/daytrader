@@ -9,6 +9,7 @@
 #             universe (survivorship); needs 20 sessions of history before the first trade.
 
 [risk]
+entry_ttl_minutes = 1      # next bar or nothing: fill at its open (or at the limit inside it), else expire
 enforce_pdt = false        # measure the rule; a < $25k account gets 3 day trades per 5 days
 max_open_positions = 5
 max_trades_per_day = 5

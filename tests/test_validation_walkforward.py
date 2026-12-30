@@ -21,7 +21,7 @@ def test_only_selected_test_trades_and_quality_flags_contribute(flag):
     settings = Settings()
     bars = [make_bar("10:00", 10, 10, 10, 10, day=MONDAY + timedelta(days=n)) for n in range(4)]
 
-    def backtest(settings, span):
+    def backtest(settings, span, warmup=()):
         # Two-day training spans lose heavily; each one-day test contributes 50 trades.
         training = len(span) == 2
         pnl = -5 if training else (3 if span[0] == bars[2] else -1)

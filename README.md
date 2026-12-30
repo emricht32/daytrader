@@ -165,6 +165,15 @@ uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid r
   could have taken. (Each training run starts from fresh starting cash.)
 * Read the per-window lines too. If the chosen setting changes every window, there's
   probably no stable edge to find.
+* **Warm-up:** every run builds a fresh strategy, so before it trades it is shown the
+  `--warmup-days` (default 50) trading days before its first day, with orders off. Its
+  lookbacks (20-session baselines, S3's monthly universe) are then as full as in one
+  continuous replay; without this, a 20-day test span of a 20-session strategy never
+  trades. A test checks that warmed test spans trade exactly like a continuous backtest.
+* **`--paired`** (research strategies): each window's chosen setting also trades the test
+  span as its benchmark, in a second account from the same cash. The report then adds the
+  paired comparison (below). The benchmark switch can't be a `--grid` axis: it isn't a
+  setting to tune.
 
 On the 250-day, 5-symbol random walk (seed 11), the plain backtest shows **+$2,035**
 (PF 1.13), and walk-forward on the same bars shows **−$410** (PF 0.90). That gap is what
@@ -180,20 +189,32 @@ isn't enough if simply holding the same exposure made more. `--set SECTION.KEY=V
 The papers cited are why each rule is worth *testing*. They aren't evidence that this
 adaptation (minute bars, these costs, this fill model) works.
 
+**Compare with `--paired`, not two verdicts.** `backtest --paired` (and `walkforward
+--paired`) runs the rule and its benchmark on the same days from the same starting cash,
+after the same costs, and reports each arm's return, trades, days invested and turnover,
+plus the mean daily net-return difference with its t-statistic and 95% interval. Its
+verdict is RULE BEATS BENCHMARK only if that interval is above zero (20+ matched days,
+complete data). A plain verdict is labelled **GO (absolute)**: on a market where
+everything rises, the rule and "buy everything" both print GO, and the difference is zero.
+Don't pass the benchmark `--set` with `--paired`; it runs both arms itself.
+
+Entries in every research config are **next bar or nothing** (`entry_ttl_minutes = 1`):
+the order fills at the next bar's open, or at its limit inside that bar, or expires. It
+never fills later at a worse time, and never after the signal's own scheduled exit.
+
 ### 1. SPY last-half-hour momentum (`spy_momentum`)
 
 Motivated by Gao, Han, Li & Zhou (2018), *Market intraday momentum*. On full-length
 sessions, if SPY's 10:00 price (the 09:59 close) is above the prior session's final-minute
-close, buy at 15:30 (fills at the 15:30 open) and exit at 15:55. Early-close days, and days
-missing either price, are skipped. Equal-dollar size (`size_pct`), with a 2% protective
+close, buy at 15:30 (decided on the 15:29 close, fills at the 15:30 open) and exit at 15:55.
+Early-close days, and days missing either price or the 15:29 bar, are skipped: a late bar
+never moves the entry later. Equal-dollar size (`size_pct`), with a 2% protective
 stop that the published rule doesn't have.
 
 ```sh
 uv run daytrader fetch --symbols SPY --start 2016-01-01 --end 2026-12-01 --adjustment all --out data/spy.csv
 C=configs/spy_momentum.toml
-uv run daytrader --config $C backtest data/spy.csv                                   # rule, 15:30-15:55
-uv run daytrader --config $C --set strategy.spy_momentum.require_positive_morning=false \
-  backtest data/spy.csv                                                               # benchmark: every day
+uv run daytrader --config $C backtest data/spy.csv --paired                          # rule vs benchmark (every day)
 uv run daytrader --config $C --set strategy.spy_momentum.exit_at=15:59 --set risk.flatten_at=15:59 \
   backtest data/spy.csv                                                               # rule, to the close
 ```
@@ -210,8 +231,10 @@ Motivated by Zarattini, Barbon & Aziz, *A Profitable Day Trading Strategy For Th
 Equity Market* (ORB on "stocks in play"). Each day:
 
 1. **Universe:** prior close ≥ $5 and median daily dollar volume over the previous 20
-   sessions ≥ $25M. Both come from bars already seen. Dollar volume is the sum of
-   close × volume over the day's minute bars.
+   sessions ≥ $25M. Both come from bars already seen, regular session only. Dollar volume
+   is the sum of close × volume over the day's minute bars. The prior close is the close
+   of the session's final minute (15:59, or 12:59 on early-close days); a session whose
+   bars stop early has none.
 2. **09:35:** the 09:30–09:34 bars must all be present, and the 09:34 close must be above
    the 09:30 open. Relative volume = those five minutes' volume ÷ the average of the same
    five minutes over the previous 20 sessions (all 20 needed). Keep RVOL ≥ 2 and take
@@ -228,8 +251,7 @@ beat it, the filter isn't the edge.
 ```sh
 uv run daytrader fetch --symbols AAPL,MSFT,NVDA,AMD,META,... --start 2025-01-01 --end 2026-12-01 --out data/stocks.db
 C=configs/rvol_orb.toml
-uv run daytrader --config $C backtest data/stocks.db                                   # rule
-uv run daytrader --config $C --set strategy.rvol_orb.volume_filter=false backtest data/stocks.db  # benchmark
+uv run daytrader --config $C backtest data/stocks.db --paired                          # rule vs benchmark
 ```
 
 * **The symbols you fetch are the universe.** There's no historical membership list, so a
@@ -239,6 +261,10 @@ uv run daytrader --config $C --set strategy.rvol_orb.volume_filter=false backtes
   (consolidated) volume, which is the fetch default. Live paper trading streams IEX,
   only a few percent of total volume, so IEX dollar volume won't pass $25M. A paper
   session also starts with no history, so it needs 20 sessions before its first trade.
+* **The $5 floor is on the data's prices.** The fetch default is split-adjusted, so before
+  a later split the floor compares against the adjusted price, not what the stock traded
+  at that day (dollar volume is unaffected). For a nominal floor, fetch with
+  `--adjustment raw`.
 * The config caps each position at 10% of equity, so 10 positions can't exceed 100%
   (the paper broker has no buying-power check).
 * On the random-walk `demo` the rule takes **0 trades**: synthetic volume never doubles.
@@ -251,8 +277,8 @@ stock returns*: a stock's return in a half-hour slot tends to repeat in the same
 later days.
 
 1. **Universe:** on each month's first session, freeze the 100 symbols with the highest
-   median daily dollar volume over the previous 20 sessions. SPY and the excluded symbols
-   are never in it. If the month's first session isn't in the data, that month has no
+   median daily dollar volume (regular session, above zero) over the previous 20
+   sessions. SPY and the excluded symbols are never in it. If the month's first session isn't in the data, that month has no
    universe and no trades.
 2. **Score at 14:00** (decided on the 13:59 close): the stock's mean 14:00–14:30 return
    (14:29 close / 13:59 close − 1) over the previous 20 **full** sessions, minus SPY's
@@ -268,8 +294,7 @@ full score and a 13:59 bar) in equal dollars, with the same times, stop and cost
 ```sh
 uv run daytrader fetch --symbols SPY --start 2025-01-01 --end 2026-12-01 --out data/stocks100.db  # add the market leg
 C=configs/slot_momentum.toml
-uv run daytrader --config $C backtest data/stocks100.db                                          # rule
-uv run daytrader --config $C --set strategy.slot_momentum.benchmark=true backtest data/stocks100.db  # benchmark
+uv run daytrader --config $C backtest data/stocks100.db --paired                                 # rule vs benchmark
 ```
 
 * **SPY must be in the same store**, fetched with the same feed, adjustment and dates;
@@ -297,7 +322,9 @@ than one made on thin trading. Each day:
    `ignored_symbols` (default `["SPY"]`, kept in the store for other strategies) and the
    excluded symbols are never picked.
 2. **10:00** (decided on the 09:59 close): the 09:30–09:59 window must be complete (30
-   bars). Morning return = 09:59 close / 09:30 open − 1, and must be > 0.
+   bars), today and in each of the previous 20 sessions. The rule's baseline needs that
+   history, and the benchmark requires it too, so both arms choose from the same
+   stock-days. Morning return = 09:59 close / 09:30 open − 1, and must be > 0.
 3. **Participation:** that window's trade count must be ≥ 2× its average over the same
    window in the previous 20 sessions (all 20 needed). The 09:59 close must also be above
    the session VWAP so far.
@@ -311,9 +338,10 @@ without the trade-count and VWAP conditions. Everything else is the same.
 # needs trade counts: a format 2 store (fetched after 322159a)
 uv run daytrader fetch --symbols AAPL,...,SPY --start 2025-01-01 --end 2026-12-01 --out data/stocks101_v2.db
 C=configs/participation_momentum.toml
-uv run daytrader --config $C backtest data/stocks101_v2.db                                   # rule
-uv run daytrader --config $C --set strategy.participation_momentum.participation_filter=false \
-  backtest data/stocks101_v2.db                                                              # benchmark
+uv run daytrader --config $C backtest data/stocks101_v2.db --paired                          # rule vs benchmark
+# ablations, to see which half does the work (each also --paired against the benchmark)
+uv run daytrader --config $C --set strategy.participation_momentum.use_vwap=false backtest data/stocks101_v2.db --paired
+uv run daytrader --config $C --set strategy.participation_momentum.use_trade_count=false backtest data/stocks101_v2.db --paired
 ```
 
 * **Trade count = prints, not orders.** One order can fill as many trades, and real order
@@ -321,12 +349,81 @@ uv run daytrader --config $C --set strategy.participation_momentum.participation
   are many times IEX counts (live paper), so the 2× threshold only means something on the
   feed the baseline came from.
 * **No trade counts, no run.** On a format 1 store or an old CSV the rule stops with an
-  error; it doesn't silently trade without the filter. The benchmark runs on any data.
+  error; it doesn't silently trade without the filter. Only the fields a condition uses
+  are required (`use_trade_count=false` runs without trade counts, `use_vwap=false`
+  without VWAP), and ignored or excluded symbols are dropped before their data is read.
+  The benchmark runs on any data.
 * It holds about 6 hours, not half an hour, so the ~4 bps of slippage per round trip is a
   much smaller share of a typical move than in S1 and S3.
 * On the random-walk `demo` the rule takes **0 trades**: synthetic trade counts never
-  double. With `min_relative_trades=1` it trades and shows no consistent edge (PF 0.81–1.13
-  over 4 seeds), as it should.
+  double. With `min_relative_trades=1` it trades and shows no edge, as it should: PF
+  0.92, 0.88, 0.69, 0.63 (255, 239, 237, 228 trades) for `demo --symbols
+  AAPL,MSFT,NVDA,AMD,META --days 250 --seed 1` to `--seed 4`, with `--config
+  configs/participation_momentum.toml --set
+  strategy.participation_momentum.min_relative_trades=1`.
+
+### B. Big-print momentum (`big_print_momentum`)
+
+Idea: when the average trade size (shares per trade) rises well above normal while the
+price rises, large buyers may be working an order; follow them. A's universe, 10:00
+window, sizing, stop and exit (shared code, `strategies/morning.py`). Only the filter and
+the ranking differ:
+
+* **Filter:** average trade size over 09:30–09:59 (the window's volume ÷ its trades),
+  divided by its average over the same window in the previous 20 sessions, must be ≥ 1.5.
+  There's no VWAP condition.
+* **Rank:** by that ratio, highest first (A ranks by morning return). The ablation
+  `rank_by=return` keeps the threshold but ranks by morning return, so the threshold's
+  effect and the ranking's can be told apart.
+
+**Benchmark:** `size_filter=false` ranks the same up-morning candidates by morning
+return. That's **the same picks as A's benchmark**, so one benchmark run serves both
+(a test checks they match).
+
+```sh
+C=configs/big_print_momentum.toml
+uv run daytrader --config $C backtest data/stocks101_v2.db --paired                        # rule vs benchmark (= A's)
+uv run daytrader --config $C --set strategy.big_print_momentum.rank_by=return backtest data/stocks101_v2.db --paired
+```
+
+* **A big average can be one block trade.** A single prearranged cross moves the average
+  with no buying pressure behind it. Minute bars can't tell the two apart.
+* Needs trade counts from a format 2 store, otherwise the rule stops with an error; VWAP
+  is never read. The SIP vs IEX caveat is the same as for A.
+* On the random-walk `demo` the rule takes 0 trades (synthetic trade size is nearly
+  constant). With `min_size_ratio=1` it shows no consistent edge: PF 1.12, 0.79, 0.66,
+  0.71 (310, 306, 314, 306 trades), same symbols, days and seeds as A, with `--config
+  configs/big_print_momentum.toml --set strategy.big_print_momentum.min_size_ratio=1`.
+
+### C. Market-regime trend (spec frozen, not built)
+
+Idea: a stock's morning trend is more likely to continue when the whole market is trending
+the same way. No code, config or result exists yet. The spec is frozen here so that the
+result can't shape it:
+
+1. **Universe:** A's (prior close ≥ $5 from the final minute, 20-session median dollar
+   volume ≥ $25M, `ignored_symbols` and excluded symbols never picked).
+2. **10:30** (decided on the 10:29 close; completed bars only): the 09:30–10:29 window
+   must be complete (60 bars, each with VWAP). **Return anchor: the 09:30 open.** Day
+   return = 10:29 close / 09:30 open − 1, ≥ 1%, so the overnight gap isn't counted
+   (A and B use the same anchor). The 10:29 close must be above the stock's session VWAP
+   (sum of bar VWAP × volume / volume over the window).
+3. **Gate:** SPY's 10:29 close above SPY's session VWAP over the same window.
+4. **Buy the 5 highest day returns**, 20% each. Stop at the stock's 10:29 session VWAP
+   (below the entry by rule 2). Entry next bar or nothing: it fills on the 10:30 bar or
+   expires, and nothing enters after 10:30. Flat at 15:55.
+
+**Benchmark:** the same basket without the gate (rules 1, 2 and 4). **Missing SPY data**
+(no complete SPY window, or SPY without VWAP) is not a bearish regime: neither arm enters
+that day, and the run reports how many days were skipped for it. So the arms differ only
+in the gate's value, never in data coverage.
+
+**Before any verdict,** a matched-basket acceptance test: on a gate-on day the rule's
+picks equal the benchmark's; on a gate-off day the rule holds nothing and the benchmark
+holds that basket; on a missing-SPY day both hold nothing and the day is counted.
+
+See the [six-strategy review](HANDOFF_STRATEGIES_REVIEW.md) for reported results, replayed
+counterexamples and the checks needed before comparing these strategies on unseen dates.
 
 ## Architecture
 

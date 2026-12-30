@@ -15,16 +15,20 @@ from pathlib import Path
 from time import monotonic
 from typing import TextIO
 
-from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings
+from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings, override
 from daytrader.control import SESSION_BUSY_TIMEOUT, Inbox
 from daytrader.feeds import BarSource, BarStore, MemoryBars, is_store, load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
 from daytrader.market import ET
 from daytrader.metrics import format_report
-from daytrader.runner import build_engine, run_backtest, run_live
+from daytrader.paired import compare, format_paired
+from daytrader.runner import BacktestResult, build_engine, run_backtest, run_live
+from daytrader.strategies import benchmark_switch
+from daytrader.walkforward import WARMUP_DAYS, format_walk_forward, parse_grid, walk_forward
 
 PAPER_JOURNAL = Path("data/paper.db")
 DATA_HELP = "bars: a .csv (loaded into memory) or a .db bar store from fetch (streamed from disk)"
+PAIRED_HELP = "also run the strategy's benchmark on the same days and compare daily net returns"
 log = logging.getLogger(__name__)
 
 
@@ -66,25 +70,49 @@ def _bar_source(path: Path) -> Iterator[BarSource]:
 
 
 def _backtest(args: argparse.Namespace, settings: Settings) -> None:
+    switch = _benchmark(settings) if args.paired else None
     with _bar_source(args.data) as source:
-        _print_backtest(settings, source.bars(), args.journal)
+        rule = _print_backtest(settings, source.bars(), args.journal)
+        if switch is None:
+            return
+        control = run_backtest(settings.with_active_config(override(settings.active_config, dict([switch]))), source.bars())
+        days = source.days()
+    print(f"\nBENCHMARK ({switch[0]}={_toml(switch[1])})")
+    print(format_report(control.report, control.rejections))
+    incomplete = any(r.report.unresolved or r.report.late_held_bars for r in (rule, control))
+    print()
+    print(format_paired(compare(rule.trades, control.trades, days, settings.paper.starting_cash, incomplete=incomplete)))
+
+
+def _toml(value: object) -> str:
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def _benchmark(settings: Settings) -> tuple[str, object]:
+    """The active strategy's benchmark switch, refusing a config that already IS the benchmark."""
+    switch = benchmark_switch(settings.active_config)
+    if switch is None:
+        raise SystemExit(f"--paired: strategy {settings.strategy!r} has no benchmark")
+    if getattr(settings.active_config, switch[0]) == switch[1]:
+        raise SystemExit(f"--paired: {switch[0]} is already {_toml(switch[1])}; drop that --set, --paired runs both arms")
+    return switch
 
 
 def _demo(args: argparse.Namespace, settings: Settings) -> None:
     _print_backtest(settings, synthetic_bars(_symbols(args.symbols), args.days, seed=args.seed), args.journal)
 
 
-def _print_backtest(settings: Settings, bars, journal: str | None) -> None:
+def _print_backtest(settings: Settings, bars, journal: str | None) -> BacktestResult:
     result = run_backtest(settings, bars, journal or MEMORY)
     print(format_report(result.report, result.rejections))
     if result.ignored_bars:
         print(f"Ignored bars    {result.ignored_bars} (duplicate or out of order)")
     if result.unresolved:
         print(f"UNRESOLVED      {', '.join(result.unresolved)} still open at end of data, excluded from P&L")
+    return result
 
 
 def _walkforward(args: argparse.Namespace, settings: Settings) -> None:
-    from daytrader.walkforward import format_walk_forward, parse_grid, walk_forward
 
     started = monotonic()
 
@@ -95,7 +123,7 @@ def _walkforward(args: argparse.Namespace, settings: Settings) -> None:
         result = walk_forward(
             settings, source, parse_grid(args.grid, settings.active_config),
             train_days=args.train_days, test_days=args.test_days, min_train_trades=args.min_train_trades,
-            progress=progress,
+            warmup_days=args.warmup_days, benchmark=_benchmark(settings) if args.paired else None, progress=progress,
         )
     print(format_walk_forward(result))
 
@@ -170,6 +198,7 @@ def _parser() -> argparse.ArgumentParser:
 
     backtest = commands.add_parser("backtest", help="replay historical 1-minute bars from a CSV or a .db bar store")
     backtest.add_argument("data", type=Path, help=DATA_HELP)
+    backtest.add_argument("--paired", action="store_true", help=PAIRED_HELP)
     backtest.set_defaults(handler=_backtest)
 
     walkforward = commands.add_parser(
@@ -178,7 +207,12 @@ def _parser() -> argparse.ArgumentParser:
     walkforward.add_argument("data", type=Path, help=DATA_HELP)
     walkforward.add_argument("--train-days", type=int, default=120, help="trading days to pick settings on (default 120)")
     walkforward.add_argument("--test-days", type=int, default=20, help="unseen trading days to trade them on (default 20)")
+    walkforward.add_argument("--paired", action="store_true", help=PAIRED_HELP)
     walkforward.add_argument("--min-train-trades", type=int, default=20, help="ignore settings with fewer training trades")
+    walkforward.add_argument(
+        "--warmup-days", type=int, default=WARMUP_DAYS,
+        help=f"trading days before each run the strategy sees with orders off, to fill its lookbacks (default {WARMUP_DAYS})",
+    )
     walkforward.add_argument(
         "--grid", action="append", default=[], metavar="NAME=V1,V2",
         help="values to try for the active [strategy.<name>], repeatable, e.g. --grid range_minutes=5,15,30",

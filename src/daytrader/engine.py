@@ -72,6 +72,7 @@ class Engine:
         self._exposure = ExposureLog()
         self.trades: list[Trade] = []
         self.rejections: Counter[str] = Counter()
+        self._ran = False  # any bar seen yet (warm_up only before that)
         self.ignored_bars = 0
         self.late_held_bars = 0  # ignored late bars of symbols exposed that minute: outcome unknowable
         self.unresolved: list[str] = []  # symbols still open when the run ended
@@ -88,7 +89,30 @@ class Engine:
             self.on_bar(bar)
         self.finish("end_of_data")
 
+    def warm_up(self, bars: Iterable[Bar]) -> None:
+        """Show the strategy history from BEFORE this run, one whole minute at a time, with
+        orders off: its signals are discarded, nothing reaches risk, the broker or the journal.
+        So lookbacks (20-session baselines, a monthly universe) are as full on the run's first
+        day as in one continuous replay. ``bars`` must be in time order and end before the
+        run's first bar; like a live minute, the first bar per symbol in a minute wins."""
+        if self._ran:
+            raise RuntimeError("warm_up must run before the first bar")
+        ts, minute = None, {}
+        for bar in bars:
+            if ts is not None and bar.ts < ts:
+                raise ValueError(f"warm-up bars out of order: {bar.symbol} {bar.ts} after {ts}")
+            if bar.ts != ts:
+                self._warm(minute)
+                ts, minute = bar.ts, {}
+            minute.setdefault(bar.symbol, bar)
+        self._warm(minute)
+
+    def _warm(self, minute: dict[str, Bar]) -> None:
+        if minute:
+            self._strategy.on_minute([minute[symbol] for symbol in sorted(minute)])
+
     def on_bar(self, bar: Bar) -> None:
+        self._ran = True
         if self._closed_through is not None and bar.ts <= self._closed_through:
             self._ignore_late(bar)
             return
@@ -234,7 +258,7 @@ class Engine:
         self._broker.submit_bracket(
             BracketOrder(
                 signal.symbol, signal.side, decision.qty, signal.stop, signal.target, signal.reason,
-                placed_at=self._decided_at, expires_at=self._risk.entry_expiry(self._decided_at),
+                placed_at=self._decided_at, expires_at=self._risk.entry_expiry(self._decided_at, signal.exit_at),
                 limit=decision.entry_limit, exit_at=signal.exit_at, target_r=signal.target_r,
             )
         )

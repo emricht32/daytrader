@@ -5,8 +5,9 @@ Rule, on full-length NYSE sessions only (early-close days are skipped):
 - Morning return = close of the 09:59 bar (known at 10:00) / the prior session's close - 1.
   The prior close is the close of the previous trading day's FINAL regular-session minute.
   If either bar is missing the day is skipped: a stale price is not a close.
-- If the morning return is positive, buy at the first decision at or after 15:30 (normally
-  the close of the 15:29 bar), so the entry fills at the next bar's open.
+- If the morning return is positive, buy on the close of the 15:29 bar (decided at 15:30),
+  so the entry fills at the 15:30 open. If the 15:29 bar is missing, the day is skipped:
+  a later decision could land after a short ``exit_at``, and its price isn't the 15:30 one.
 - Scheduled exit at ``exit_at`` (15:55 by default; the risk layer's EOD flatten also
   fires then). For the to-the-close variant set ``exit_at`` and ``[risk] flatten_at`` to
   15:59: the exit fills at the 15:59 open, the last price this fill model can trade.
@@ -68,6 +69,8 @@ class SpyLastHalfHour:
         if self._decided or bar.end < et(day, ENTRY_FROM):
             return []
         self._decided = True
+        if bar.end != et(day, ENTRY_FROM):
+            return []  # no 15:29 bar: skip the day rather than buy late
         return [signal] if (signal := self._signal(bar, day)) is not None else []
 
     def _start_day(self, day: date) -> None:

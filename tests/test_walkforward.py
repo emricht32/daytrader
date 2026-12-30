@@ -67,7 +67,7 @@ class FakeBacktest:
         self.train_trades = train_trades
         self.test_windows: set[tuple[date, ...]] = set()  # later training windows reuse test days
 
-    def __call__(self, settings, bars):
+    def __call__(self, settings, bars, warmup=()):
         days = tuple(sorted({trading_day(bar.ts) for bar in bars}))
         self.calls.append((settings.orb, days))
         good = (settings.orb == BOLD) == (days in self.test_windows)
@@ -170,3 +170,66 @@ def test_cli_prints_each_window_and_the_out_of_sample_verdict(tmp_path, capsys):
     assert "OUT-OF-SAMPLE" in captured.out and "Verdict" in captured.out
     assert "window 1/1  train 2026-01-05..2026-03-03" in captured.err  # progress on stderr, not in the report
     assert "window 1/" not in captured.out
+
+
+# -- warm-up: a fresh strategy per run still starts with full lookbacks ------------------
+
+
+def _lookback_market():
+    """30 sessions of AAA/BBB/CCC. Each symbol has a heavy, rising morning every 4th day
+    (4x its usual trade count, above VWAP: Strategy A buys it) and flat ones otherwise. A
+    needs 20 sessions of trade-count history, so nothing can trade before session 21."""
+    from test_participation_momentum import morning, trading_days
+
+    days, bars = trading_days(date(2026, 1, 5), 30), []
+    for k, day in enumerate(days):
+        for i, symbol in enumerate(("AAA", "BBB", "CCC")):
+            heavy = (k + i) % 4 == 0
+            end = 101.0 if heavy else 100.0
+            bars += morning(symbol, day, end=end, trades=40 if heavy else 10)
+            bars += [make_bar(at, end, end, end, end, day=day, symbol=symbol) for at in ("10:00", "15:55", "15:59")]
+    return days, sorted(bars, key=lambda b: (b.ts, b.symbol))
+
+
+def test_warmed_test_spans_trade_exactly_like_one_continuous_replay():
+    from test_participation_momentum import CONFIG
+
+    from daytrader.config import load_settings
+    from daytrader.runner import run_backtest
+
+    settings = load_settings(CONFIG)
+    days, bars = _lookback_market()
+    spans = windows(days, train_days=5, test_days=5)
+    tested = {day for w in spans for day in w.test}
+    continuous = [(t.symbol, t.opened_at) for t in run_backtest(settings, bars).trades if trading_day(t.opened_at) in tested]
+    assert len(continuous) >= 5  # sessions 21-30 trade
+
+    def walk(**kwargs):
+        result = walk_forward(settings, bars, [settings.active_config], train_days=5, test_days=5, min_train_trades=0, **kwargs)
+        return [(t.symbol, t.opened_at) for t in result.trades]
+
+    assert walk() == continuous
+    assert walk(warmup_days=0) == []  # the bug: each 5-day run starts with empty baselines
+
+
+def test_default_warmup_covers_s3s_monthly_freeze_and_20_session_scores():
+    """The reviewer's case: S3 freezes its universe on a month's first session from the 20
+    sessions before it. Unwarmed 10-day test runs never trade; warmed ones match one replay."""
+    from test_slot_momentum import CONFIG, RETURNS, history, trading_days as slot_days
+
+    from daytrader.config import load_settings
+    from daytrader.runner import run_backtest
+
+    settings = load_settings(CONFIG)
+    days = slot_days(date(2026, 1, 2), date(2026, 3, 31))
+    bars = sorted(history(RETURNS, days=days), key=lambda b: (b.ts, b.symbol))
+    tested = {day for w in windows(days, train_days=10, test_days=10) for day in w.test}
+    continuous = [(t.symbol, t.opened_at) for t in run_backtest(settings, bars).trades if trading_day(t.opened_at) in tested]
+    assert len(continuous) > 50  # AAA and BBB every session from Feb 2
+
+    def walk(**kwargs):
+        result = walk_forward(settings, bars, [settings.active_config], train_days=10, test_days=10, min_train_trades=0, **kwargs)
+        return [(t.symbol, t.opened_at) for t in result.trades]
+
+    assert walk() == continuous
+    assert walk(warmup_days=0) == []

@@ -122,6 +122,25 @@ def test_universe_is_frozen_for_the_month_and_reselected_on_the_next_first_sessi
     assert strategy.universe == {"BBB"}
 
 
+def test_after_hours_volume_does_not_buy_a_universe_seat():
+    """Review F5: identical regular sessions, plus after-hours BBB volume, moved the pick."""
+    returns = {"SPY": 0.0, "AAA": 0.001, "BBB": 0.002}
+    jan = history(returns, volumes={"SPY": 9_000, "AAA": 2_000, "BBB": 1_000})
+    jan += [bar("BBB", day, "17:00", 100.0, 1_000_000) for day in JAN]
+    strategy = SlotMomentum(SlotMomentumConfig(universe_size=1, top_n=1))
+    signals(strategy, jan + history(returns, days=[FEB2]))
+    assert strategy.universe == {"AAA"}
+
+
+def test_a_symbol_that_never_trades_is_never_a_member():
+    """Review F5: zero-volume histories could win a seat by ticker order."""
+    returns = {"SPY": 0.0, "AAA": 0.001}
+    strategy = SlotMomentum(SlotMomentumConfig(universe_size=2, top_n=1))
+    silent = history({"ZZZ": 0.001, "000": 0.001}, volumes={"ZZZ": 0, "000": 0})
+    signals(strategy, history(returns) + silent + history(returns, days=[FEB2]))
+    assert strategy.universe == {"AAA"}  # not "000", which sorts first among the zero-volume ties
+
+
 def test_a_month_whose_first_session_is_missing_has_no_universe():
     strategy = SlotMomentum()
     assert traded(strategy, history(RETURNS) + history(RETURNS, days=[FEB3])) == []  # FEB2 absent

@@ -1,10 +1,10 @@
-# Handoff: research strategies (state as of S3, after `d882bdd`, 2026-12-29)
+# Handoff: research strategies (state after the six-strategy review response, 2026-12-30)
 
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (328 tests,
-about 13 s) and the commands quoted. In a sandbox that blocks loopback sockets,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (408 tests,
+about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
 it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials`.
@@ -18,8 +18,10 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 - **Papers motivate testing; they prove nothing about these adaptations.** Minute bars,
   this fill model and these costs are not what the cited studies measured.
 - **Every strategy must beat its own benchmark** on unseen data, not just make money.
-- **GO** (from `metrics.verdict`) needs 100+ trades, positive expectancy, PF >= 1.3, and a
-  complete run (no unresolved positions or late bars on held symbols).
+  That is judged by `--paired` (section 2.2), never by comparing two verdicts.
+- **GO (absolute)** (from `metrics.verdict`) needs 100+ trades, positive expectancy, PF >=
+  1.3, and a complete run (no unresolved positions or late bars on held symbols). It says
+  nothing about the benchmark.
 - **Workflow:** one strategy per commit, pushed, with the README section, a
   `configs/<name>.toml` and tests in the same commit.
 
@@ -29,19 +31,26 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 |---|---|
 | Plain ORB (`orb`, the original) | **NO-GO**, re-run on the fixed engine (section 2.1): 5 symbols PF 0.91, 100 symbols PF 0.83. Both are PDT-capped (see the note there). |
 | Strategy 1 `spy_momentum` | **NO-GO** (section 2.1). The rule doesn't beat its every-day benchmark. Treat it as dead. |
-| Strategy 2 `rvol_orb` | **NO-GO** (section 2.1), PF 1.11 vs 1.00 for its benchmark on 100 names chosen today. The only run that beat its benchmark. |
+| Strategy 2 `rvol_orb` | **NO-GO** (section 2.1), PF 1.11 vs 1.00 for its benchmark on 100 names chosen today. The best candidate: **replicate once with `--paired`** on an untouched range, don't tune. |
 | Strategy 3 `slot_momentum` | **NO-GO** (section 2.1): PF 0.79 vs 0.75 for its benchmark, both about -16.7%. Gross is about zero and costs are the loss. Treat it as dead. |
 | Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
-| Strategy A `participation_momentum` | Implemented, tested. **Never run on real data**: needs the format 2 refetch (`data/stocks101_v2.db`). |
-| Strategies B, C | Next, in that order (section 7): trade-size and market-regime momentum. |
+| Strategy A `participation_momentum` | Implemented, tested, ablations `use_trade_count`/`use_vwap`. **Never run on real data**: needs the format 2 refetch (`data/stocks101_v2.db`). |
+| Strategy B `big_print_momentum` | Implemented, tested, ablation `rank_by=return`. **Never run on real data**: same refetch as A. Its benchmark has the same picks as A's. |
+| Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
 `4b36e8b` (S2), `4a0bc80` (this doc), `a6c1937` (bar store), `91751cf` (`run_research.sh`),
-`b0abba4` (walk-forward progress).
+`b0abba4` (walk-forward progress), then S3, A, and (this round) B plus the review fixes.
 
 ### 2.1 First real-data results (`run_research.sh` on `b0abba4`, 2026-12-29)
+
+**These predate the review fixes (section 2.2).** None turns a NO-GO into a GO, but the
+S1 and S2 numbers would move: entries are now next-bar-or-nothing (S2's capped entries
+used to wait), S1 skips a day without its 15:29 bar, and S2's prior close must be the
+final minute. S3's rows are full-history backtests, which the walk-forward warm-up bug
+didn't affect. The ORB walk-forwards have no lookbacks, so warm-up doesn't change them.
 
 All on Alpaca SIP minute bars. S1 uses SPY 2016-01-01..2026-12-01 (`--adjustment all`).
 The rest use 2025-01-01..2026-12-01 (split-adjusted). "100 symbols" is the fixed list in
@@ -58,6 +67,15 @@ The rest use 2025-01-01..2026-12-01 (split-adjusted). "100 symbols" is the fixed
 | S2 benchmark (`volume_filter=false`) | 4,600 | 1.00 | -$0.02 | 17.7% | NO-GO |
 | S3 rule, 100 symbols + SPY, $1M account | 2,280 | 0.79 | -$73.72 | 19.8% | NO-GO |
 | S3 benchmark (`benchmark=true`) | 41,158 | 0.75 | -$4.04 | 18.9% | NO-GO |
+| A/B benchmark, **preliminary** (see below) | 2,300 | 0.98 | -$0.79 | 20.3% | NO-GO |
+
+The A/B benchmark (top 5 positive morning returns at 10:00, held to 15:55) ran on a store
+with the wrong symbols. A fetch command given in chat stripped every "U", so UNH, MU,
+UBER, UPS and UAL became NH, M, BER, PS and AL. That store was also fetched before trade
+counts existed (format 1), so A's rule refused to run on it, as designed. Re-run both on
+the corrected format 2 refetch. Inference: -$0.79 on ~$5k positions is about -1.6 bps per
+trade after ~4 bps of costs, so roughly +2.4 bps before costs. Plain morning momentum
+held to the close is about flat before costs.
 
 Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
 reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).
@@ -90,6 +108,21 @@ What they say:
   max open positions, 3,286 for max trades per day) mean the position limits, not the
   signal, pick its trades.
 
+### 2.2 Response to the six-strategy review (`HANDOFF_STRATEGIES_REVIEW.md`)
+
+| # | Finding | What changed | Tests |
+|---|---|---|---|
+| 1 | Walk-forward runs start with empty strategy history (S3: 500 train trades, 0 test) | `Engine.warm_up`: before each train and test run the fresh strategy sees `--warmup-days` (default 50) prior trading days, orders off. `run_backtest(..., warmup=)`. `WalkForwardResult.trades` exposes the test trades. | `test_walkforward.py`: warmed test spans == one continuous replay, for A (20-session baseline) and S3 (monthly freeze); `warmup_days=0` reproduces the bug (no trades) |
+| 2 | An absolute GO doesn't show the rule beat its benchmark; the benchmark was accepted as a grid axis | `StrategySpec.benchmark` declares each switch; `parse_grid` refuses it. New `paired.py`: same days, same cash, same costs; per-day net return difference, mean, sd, t, 95% interval, days invested, turnover, its own verdict. `backtest --paired`, `walkforward --paired` (benchmark arm on each window's chosen setting, own account). Plain verdict now "GO (absolute)". | `test_paired.py` (incl. the reviewer's identical-arms case: both GO, NO EVIDENCE) |
+| 3 | S1 could buy after its exit; capped entries waited | Risk rejects a signal whose `exit_at` has passed; entry expiry capped at `exit_at`; every research config `entry_ttl_minutes = 1` (next bar or nothing); S1 decides only on the 15:29 bar | `test_spy_momentum.py`, `test_risk.py`, `test_rvol_orb.py::test_research_config_fills_on_the_next_bar_or_not_at_all` |
+| 4 | S2's prior close: truncated sessions accepted; not nominal on adjusted data | `DailyLiquidity` prior close = the session's final minute (15:59 / 12:59). **Nominal floor not changed:** documented (README S2); fetch `--adjustment raw` for a nominal floor. Owner's call. | `test_rvol_orb.py`: truncated session, early close |
+| 5 | S3 liquidity counted after-hours volume; zero-volume names could win seats | `DailyLiquidity` counts regular-session bars only; S3 needs median dollar volume > 0 | `test_rvol_orb.py`, `test_slot_momentum.py` (reviewer's after-hours case) |
+| 6 | A/B failed on irrelevant fields or ignored symbols | `MorningBasket` drops ignored/excluded symbols before reading their data; `require_bar_fields` checks only the fields a condition uses (B: trades; A: per condition) | `test_*_momentum.py`: SPY without counts, B without VWAP |
+| 7 | Benchmarks changed eligibility as well as the filter | Both arms need 20 complete prior mornings (`MorningBasket._complete`). Ablations: A `use_trade_count`/`use_vwap`, B `rank_by=return`. Synthetic PF numbers now published with exact seeds, symbols, days and config (README A, B). | `test_rule_and_benchmark_need_the_same_history`, ablation tests |
+
+C: spec frozen in README (return anchor 09:30 open, A's universe, missing SPY = no entry
+for either arm and counted, latest fill the 10:30 bar), with its acceptance test defined.
+
 ## 3. What the engine gives a strategy
 
 All in `src/daytrader/`. Read `strategies/base.py`, `models.py`, `engine.py`.
@@ -109,13 +142,16 @@ All in `src/daytrader/`. Read `strategies/base.py`, `models.py`, `engine.py`.
 - **Registry**: `strategies/__init__.py` `STRATEGIES`; each strategy has a frozen,
   validated config dataclass and a `Settings` field. `[strategy] name` picks one.
 - **`--set SECTION.KEY=VALUE`** (repeatable) overrides any setting with the same checks as
-  the TOML file. Benchmarks are run this way, so there is one config file per strategy.
+  the TOML file. One config file per strategy; `--paired` flips the declared benchmark
+  switch (`StrategySpec.benchmark`) itself.
+- **Walk-forward warm-up** (`Engine.warm_up`): a strategy's history comes from bars before
+  the run, orders off. Any new lookback is covered as long as it fits in `--warmup-days`.
 - **`strategies/universe.py`** (point-in-time, from bars already seen):
   - `SessionSeries(n)`: one value per symbol per trading day. `window()` returns values
     only if they cover **exactly** the previous n trading days. A gap gives None, never
     older days.
-  - `DailyLiquidity(n)`: prior close and median daily dollar volume (sum of close x
-    volume over the minute bars).
+  - `DailyLiquidity(n)`: prior close (the final minute's) and median daily dollar volume
+    (sum of close x volume over the regular-session minute bars).
 - **`market.et(day, wall)`**, `trading_day`, `session_close` (early closes),
   `business_days_back`.
 - `fetch --adjustment raw|split|dividend|all` (default `split`; use `all` when prices are
@@ -322,12 +358,22 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
        The benchmark never reads them.
      - `ignored_symbols` (default SPY) keeps index ETFs in the store out of the ranking.
      - To run: refetch into a format 2 store, then rule plus benchmark (README section A).
-   - **B, big-print momentum:** at 10:00, among up-morning stocks, the 5 highest ratios of
-     average trade size (volume / trades, 09:30-09:59) to its 20-session norm, ratio >= 1.5.
-     Stop at the morning low. Benchmark: the same stocks ranked by morning return.
-   - **C, market-regime trend:** at 10:30, stocks up >= 1% on the day and above their VWAP;
-     buy the top 5 by day return only if SPY is above its VWAP. Fixed stop at the stock's
-     10:30 VWAP. Benchmark: the same picks without the SPY condition.
+   - **B, big-print momentum: built** (`strategies/big_print_momentum.py`,
+     `configs/big_print_momentum.toml`, README section B). At 10:00, among up-morning
+     stocks, the 5 highest ratios of average trade size (volume / trades, 09:30-09:59) to
+     its 20-session norm, ratio >= 1.5. Stop at the morning low, flat at 15:55. Benchmark:
+     the same stocks ranked by morning return.
+     - A and B share `strategies/morning.py` (`MorningBasket`: universe, complete window,
+       positive morning, top N, stop, sizing). Subclasses give `_measure`, today's statistic
+       recorded for the 20-session baseline, seen for every complete window, and `_judge`,
+       which filters and ranks. The refactor left A's tests and two random-walk results
+       identical.
+     - **B's benchmark = A's benchmark** (tested), so one benchmark run serves both.
+     - A window with 0 trades has no size: it isn't added, so it's a gap for 20 sessions.
+     - Caveat: one block print (a prearranged cross) can make the average look
+       institutional with no buying behind it; minute bars can't separate the two.
+   - **C, market-regime trend: spec frozen** (README section C, 2026-12-30). Write the
+     matched-basket acceptance test first, then the strategy.
    - **Prerequisite for A and B: done in code, data not refetched yet.** `Bar.trades`
      (Alpaca `n`) and `Bar.vwap` (Alpaca `vw`) are None when the source lacks them, kept
      by `parse_bar` (REST and stream), the CSV (optional `trades`, `vwap` columns) and the
@@ -344,12 +390,17 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
    two-leg simulator, industry data and borrow data.
 6. Reserve a final date range that **no** strategy is tuned on, and judge all of them there
    once.
+7. **Next run (from the review):** S2 and its control, frozen, on one untouched date range
+   with `backtest --paired`. Report trade counts, days invested and paired net returns.
+   For A/B, first check the refetched symbol list and trade-count/VWAP coverage by symbol
+   and session, then rule, ablations and benchmark, each `--paired`.
 
 ## 8. Gotchas
 
 - **Paper vs backtest volume:** history is SIP; live paper streams IEX, a few percent of
   volume. Dollar-volume floors and RVOL won't match. A paper session also starts with no
-  history, so S1 can't see yesterday's close and S2 needs 20 sessions; nothing warms them up.
+  history, so S1 can't see yesterday's close and S2 needs 20 sessions. Walk-forward warms
+  strategies up; paper sessions don't yet.
 - **No buying-power check**, and no fractional shares.
 - **PDT** is enforced by default (3 day trades per 5 days under $25k); research configs turn it
   off and say so.

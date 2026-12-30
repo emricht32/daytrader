@@ -142,6 +142,8 @@ class RiskManager:
             return Decision.reject("shorting disabled")
         if not self._in_entry_window(now):
             return Decision.reject("outside entry window")
+        if signal.exit_at is not None and signal.exit_at <= now:
+            return Decision.reject("scheduled exit already passed")  # it would buy after its own exit
         if signal.symbol in account.open_symbols:
             return Decision.reject("already in symbol")
         if account.open_count >= c.max_open_positions:
@@ -168,17 +170,23 @@ class RiskManager:
         if day in self._entry_days:
             self._entry_days.remove(day)
 
-    def entry_expiry(self, decided_at: datetime) -> datetime:
+    def entry_expiry(self, decided_at: datetime, exit_at: datetime | None = None) -> datetime:
         """The entry approved at ``decided_at`` may only fill on a bar starting BEFORE this:
-        the end of the entry window, and never more than ``entry_ttl_minutes`` after the
-        decision (a morning signal must not fill on a bar hours later)."""
+        the end of the entry window, never more than ``entry_ttl_minutes`` after the
+        decision (a morning signal must not fill on a bar hours later), and never at or after
+        the signal's own scheduled exit ``exit_at``.
+
+        ``entry_ttl_minutes = 1`` makes it "the next bar or nothing": the entry fills at that
+        bar's open, or at its limit inside that bar if the open gapped past the limit, else
+        it expires. Larger values let a capped entry wait for a later bar."""
         c = self._config
         day = trading_day(decided_at)
         window_end = min(
             datetime.combine(day, session_close(day), ET) - timedelta(minutes=c.no_entry_last_minutes),
             self.flatten_time(day),
         )
-        return min(window_end, decided_at + timedelta(minutes=c.entry_ttl_minutes))
+        latest = min(window_end, decided_at + timedelta(minutes=c.entry_ttl_minutes))
+        return latest if exit_at is None else min(latest, exit_at)
 
     def _in_entry_window(self, now: datetime) -> bool:
         c = self._config

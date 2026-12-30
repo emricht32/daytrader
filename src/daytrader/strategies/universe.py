@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import statistics
 from collections import defaultdict, deque
-from datetime import date
+from datetime import date, timedelta
 
-from daytrader.market import business_days_back, full_sessions_back, is_full_session, trading_day
+from daytrader.market import OPEN, business_days_back, et, full_sessions_back, is_full_session, session_close, trading_day
 from daytrader.models import Bar
 
 
@@ -49,32 +49,42 @@ class SessionSeries:
 class DailyLiquidity:
     """Each symbol's prior close and median daily dollar volume, from minute bars.
 
-    Dollar volume is the sum of close x volume over the session's minute bars, so it
-    depends on the feed: SIP (consolidated) and IEX volumes are not interchangeable.
-    Call ``observe`` with every bar in time order; a session is final once a bar of a
-    later day arrives."""
+    Only REGULAR-session bars count (09:30 to the close, 13:00 on early-close days):
+    pre-market and after-hours volume is a different, thinner market. Dollar volume is the
+    sum of close x volume over those bars, so it depends on the feed: SIP (consolidated)
+    and IEX volumes are not interchangeable. The prior close is the close of the session's
+    FINAL minute bar; a session whose bars stop early (a truncated file, a halt into the
+    close) has no prior close. Call ``observe`` with every bar in time order; a session is
+    final once a bar of a later day arrives.
+
+    Prices are as the data has them: on split-adjusted data, a price floor compares against
+    the ADJUSTED price, not what the stock traded at that day (dollar volume is unaffected)."""
 
     def __init__(self, sessions: int = 20) -> None:
         self._dollar_volume = SessionSeries(sessions)
         self._closes: dict[str, tuple[date, float]] = {}
         self._day: date | None = None
         self._today_volume: dict[str, float] = defaultdict(float)
-        self._today_close: dict[str, float] = {}
+        self._today_close: dict[str, float] = {}  # only from the session's final minute
 
     def observe(self, bar: Bar) -> None:
         day = trading_day(bar.ts)
+        close = et(day, session_close(day))
+        if not et(day, OPEN) <= bar.ts < close:
+            return  # pre-market or after-hours
         if day != self._day:
             self._finish_day()
             self._day = day
         self._today_volume[bar.symbol] += bar.close * bar.volume
-        self._today_close[bar.symbol] = bar.close
+        if bar.ts == close - timedelta(minutes=1):
+            self._today_close[bar.symbol] = bar.close
 
     def median_dollar_volume(self, symbol: str, today: date) -> float | None:
         window = self._dollar_volume.window(symbol, today)
         return statistics.median(window) if window is not None else None
 
     def prior_close(self, symbol: str, today: date) -> float | None:
-        """The last close of the previous trading day (None if the symbol had no bars then)."""
+        """The close of the previous trading day's final minute (None if it has no such bar)."""
         day, close = self._closes.get(symbol, (None, None))
         return close if day == business_days_back(today, 1) else None
 
@@ -87,6 +97,7 @@ class DailyLiquidity:
             return
         for symbol, volume in self._today_volume.items():
             self._dollar_volume.add(symbol, self._day, volume)
-            self._closes[symbol] = (self._day, self._today_close[symbol])
+        for symbol, close in self._today_close.items():
+            self._closes[symbol] = (self._day, close)
         self._today_volume.clear()
         self._today_close.clear()

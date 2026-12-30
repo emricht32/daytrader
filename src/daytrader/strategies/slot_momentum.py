@@ -106,8 +106,8 @@ class SlotMomentum:
         ranked = sorted(
             (-volume, symbol)
             for symbol in self._symbols - self._never
-            if (volume := self._liquidity.median_dollar_volume(symbol, day)) is not None
-        )
+            if (volume := self._liquidity.median_dollar_volume(symbol, day)) is not None and volume > 0
+        )  # no volume, no liquidity: never a member by ticker order
         return frozenset(symbol for _, symbol in ranked[: self._config.universe_size])
 
     def _basket(self, day: date, bars: Sequence[Bar]) -> list[Signal]:
