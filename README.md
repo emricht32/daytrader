@@ -115,6 +115,29 @@ timestamp,symbol,open,high,low,close,volume
 2026-01-05T09:30:00,AAPL,190.10,190.40,189.95,190.30,120000
 ```
 
+### Many symbols: the `.db` bar store
+
+A CSV is loaded whole into memory (about 264 bytes per bar, so 500 symbols over two years
+needs ~25 GB). For more than a handful of symbols, give `fetch` a `.db` path instead:
+
+```sh
+uv run daytrader fetch --symbols AAPL,MSFT,...,ZION --start 2025-01-01 --end 2026-12-01 --out data/stocks.db
+uv run daytrader backtest data/stocks.db
+uv run daytrader walkforward data/stocks.db --grid range_minutes=5,15,30
+```
+
+* **Streamed from disk.** `backtest` and `walkforward` read one row per symbol at a time
+  (SQLite, merged in time order), never the whole history. Each walk-forward run reads
+  only its own days.
+* **Resumable.** `fetch` downloads and commits one symbol at a time. If it fails (rate
+  limit, network), rerun the **same** command: finished symbols are skipped. A symbol with
+  no bars in range is stored as empty with a warning, so it isn't retried forever.
+* **One store = one fetch setup.** The store records `--feed`, `--adjustment`, `--start`
+  and `--end`; adding with different ones is an error (mixed price adjustments don't
+  compare). Use a new file for a different range.
+* `.db`, `.sqlite` or `.sqlite3` means a store; anything else is CSV. A journal file isn't
+  a store and is refused.
+
 ## Tuning without fooling yourself: `walkforward`
 
 Tweaking settings until `backtest` looks good fits them to that data, and the result
@@ -196,10 +219,10 @@ complete, up-opening name, with the same per-trade risk. If the RVOL filter does
 beat it, the filter isn't the edge.
 
 ```sh
-uv run daytrader fetch --symbols AAPL,MSFT,NVDA,AMD,META,... --start 2025-01-01 --end 2026-12-01 --out data/stocks.csv
+uv run daytrader fetch --symbols AAPL,MSFT,NVDA,AMD,META,... --start 2025-01-01 --end 2026-12-01 --out data/stocks.db
 C=configs/rvol_orb.toml
-uv run daytrader --config $C backtest data/stocks.csv                                  # rule
-uv run daytrader --config $C --set strategy.rvol_orb.volume_filter=false backtest data/stocks.csv  # benchmark
+uv run daytrader --config $C backtest data/stocks.db                                   # rule
+uv run daytrader --config $C --set strategy.rvol_orb.volume_filter=false backtest data/stocks.db  # benchmark
 ```
 
 * **The symbols you fetch are the universe.** There's no historical membership list, so a
@@ -227,7 +250,7 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
   │                                                                            │
   │   control inbox (<journal>.control.db) ◄── pause / resume / flatten_all ───┘
   │       └─► applied by the paper session once a tick
-  CSV file | synthetic | Alpaca REST (fetch) | Alpaca WebSocket (paper)
+  CSV file | .db bar store | synthetic | Alpaca REST (fetch) | Alpaca WebSocket (paper)
 ```
 
 * **One engine for all modes.** Backtest, paper and live differ only in the bar source
@@ -287,8 +310,9 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
    out-of-sample verdict says GO. **First real run (AAPL, MSFT, NVDA, AMD, META, 2025-01
    to 2026-12, 3×3 grid): NO-GO.** 316 out-of-sample trades, PF 0.75, −$7.74 per trade.
    That run predates the validation-review fixes; re-run before reading anything new into it.
-   Research strategies 1-2 are built; 3-5 are next. State, specs, data blockers and the
-   scaling plan: `HANDOFF_STRATEGIES.md`.
+   Research strategies 1-2 are built; 3-5 are next. The `.db` bar store streams history
+   from disk, so many-symbol runs no longer need it all in memory. State, specs and data
+   blockers: `HANDOFF_STRATEGIES.md`.
 4. (done) MCP server: `status`, `pnl`, `pause`, `resume`, `flatten_all` (`daytrader mcp`)
 5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
 6. Optional: once-a-day LLM journal review (a few thousand tokens per day)

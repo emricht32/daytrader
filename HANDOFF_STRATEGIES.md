@@ -1,10 +1,13 @@
-# Handoff: research strategies (state as of `4b36e8b`, 2026-12-29)
+# Handoff: research strategies (state as of the bar-store change on top of `4a0bc80`, 2026-12-29)
 
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (301 pass,
-about 8 s) and the commands quoted.
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (311 tests,
+about 11 s) and the commands quoted. In a sandbox that blocks loopback sockets,
+`tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
+forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
+it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials`.
 
 ---
 
@@ -30,10 +33,11 @@ about 8 s) and the commands quoted.
 | Strategy 3 slot momentum | Not started. Spec in section 5. |
 | Strategy 5 reversal | Not started. Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | Not started. Needs a separate two-leg simulator; blocked on data (industry, borrow). |
-| Scaling past a handful of symbols | **Not possible yet**: everything is loaded into memory (section 6). |
+| Scaling past a handful of symbols | **Plumbing done**: the `.db` bar store streams from disk, and `fetch` into it resumes (section 6). **Never run at scale**: speed and disk size on hundreds of symbols aren't measured. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
-`4b36e8b` (S2). The ORB walk-forward output is in the README roadmap.
+`4b36e8b` (S2), `4a0bc80` (this doc), then the bar store (not committed yet). The ORB
+walk-forward output is in the README roadmap.
 
 ## 3. What the engine gives a strategy
 
@@ -65,6 +69,10 @@ All in `src/daytrader/`. Read `strategies/base.py`, `models.py`, `engine.py`.
   `business_days_back`.
 - `fetch --adjustment raw|split|dividend|all` (default `split`; use `all` when prices are
   compared across days).
+- **Bar sources** (`feeds/store.py`): `BarSource` = `days()` + `bars(first, last)`.
+  `MemoryBars` wraps a list (CSV, synthetic). `BarStore` is the on-disk store.
+  `backtest`, `walkforward` and `fetch --out` take a `.db` path for a store and any other
+  path for a CSV.
 
 Fill model (unchanged, see README "Architecture"): entries are limits 0.1 R past the
 signal, filled at the next bar's open or later. Slippage applies to market fills, stops
@@ -180,13 +188,37 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
    symbols.
 
 2. **The plumbing.**
-   - **Memory:** `fetch` and `load_csv` build one in-memory list. Measured **264 bytes per
-     `Bar`**. Your 5-symbol file is about 186k bars per symbol, so 500 symbols over the same
-     23 months is about 93M bars, roughly **25 GB of RAM** (and a ~6 GB CSV).
-   - **Fix needed before S3/S5 on real data:** stream bars instead of holding them. For
-     example, one file per symbol (or SQLite keyed by time) merged in time order with
-     `heapq.merge`, and fetch writing incrementally per symbol so a failure can resume.
-     Walk-forward re-reads the stream per window instead of holding a list.
+   - **Memory (CSV path, unchanged):** `load_csv` and `fetch --out x.csv` build one
+     in-memory list. Measured **264 bytes per `Bar`**. Your 5-symbol file is about 186k
+     bars per symbol, so 500 symbols over the same 23 months is about 93M bars, roughly
+     **25 GB of RAM** (and a ~6 GB CSV). Fine for a handful of symbols, not for 100+.
+   - **Done: the `.db` bar store** (`feeds/store.py`, `tests/test_store.py`). How it works:
+     - One SQLite file. The `bars` table is keyed `(symbol, ts)` (`WITHOUT ROWID`, ts =
+       Unix seconds of the bar start). A read opens one cursor per symbol, ordered by
+       time, and merges them with `heapq.merge` on `(ts, symbol)`. Memory is about one row
+       per symbol, whatever the history length.
+     - `fetch --out x.db` downloads and commits **one symbol per transaction**. A rerun of
+       the same command skips finished symbols. A failure mid-symbol stores nothing for
+       that symbol. A symbol with no bars is stored as empty (with a warning) so it isn't
+       retried. Peak memory is one symbol's bars (~186k bars, ~50 MB).
+     - `meta` records format, feed, adjustment, start and end. Any mismatch on a later
+       `fetch` is an error, so one file can't mix adjustments. A different range needs a
+       new file: **appending a later date range isn't supported yet.**
+     - `walk_forward` now takes a `BarSource` (or plain bars, wrapped in `MemoryBars`). Each
+       train/test run reads only `days[0]..days[-1]` from the source. That's exact because
+       window days are a contiguous slice of `source.days()`. Tested: walk-forward on the
+       store gives a result **identical** to walk-forward on the same bars in memory, and
+       `backtest` on a store prints the same report as on the CSV.
+     - Opening a missing file, a journal or a non-store `.db` is an error, never an empty
+       store. Reads are read-only (`mode=ro`).
+   - **Not measured yet:** read speed and file size at 100+ symbols. The estimate is ~55
+     bytes per row (about 5 GB for 93M bars). Walk-forward re-reads every train window once
+     per grid point: a 3x3 grid over ~20 windows is ~180 window reads, each about 120/480
+     of the data. If that's too slow, the cheap fix is to read each train window once and
+     feed all grid points from it (memory = one window), or to run grid points in parallel
+     processes.
+   - **No CSV-to-store import.** An existing CSV keeps working as a CSV. To move it to a
+     store, refetch it with `--out x.db`.
    - **Point-in-time universe:** there's no list of what was listed and liquid on each past
      date. Fetching today's top 500 builds in survivorship bias. Alpaca's asset list is
      current; whether it serves bars for delisted tickers is unverified.
@@ -196,9 +228,12 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
 ## 7. Recommended next steps
 
 1. **Run S1 and S2 on real data now.** S1 needs only SPY (small); S2 is meaningful on a
-   few dozen liquid names, with the survivorship caveat stated. Re-run the ORB
-   walk-forward on current `main` so the baseline matches the fixed engine.
-2. **Streaming data path** (section 6) before anything with 100+ symbols.
+   few dozen liquid names, with the survivorship caveat stated. Fetch S2's universe into a
+   `.db` store. Re-run the ORB walk-forward on current `main` so the baseline matches the
+   fixed engine.
+2. **Measure the store at scale** (done except for this): fetch ~100 symbols into a `.db`
+   and time one `backtest` and one `walkforward`. Record speed and file size in section 6.
+   Optimize only if it's actually too slow.
 3. **S3**, with the full-session series variant and a decision on how to compute the
    benchmark.
 4. **S5** only after historical quotes are confirmed (otherwise it can't meet its spec),

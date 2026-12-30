@@ -6,19 +6,23 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TextIO
 
 from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings
 from daytrader.control import SESSION_BUSY_TIMEOUT, Inbox
-from daytrader.feeds import load_csv, save_csv, synthetic_bars
+from daytrader.feeds import BarSource, BarStore, MemoryBars, is_store, load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
 from daytrader.market import ET
 from daytrader.metrics import format_report
 from daytrader.runner import build_engine, run_backtest, run_live
 
 PAPER_JOURNAL = Path("data/paper.db")
+DATA_HELP = "bars: a .csv (loaded into memory) or a .db bar store from fetch (streamed from disk)"
 log = logging.getLogger(__name__)
 
 
@@ -49,8 +53,19 @@ def configure_logging(*, verbose: bool, command: str, stream: TextIO | None = No
     logging.getLogger("websockets").setLevel(logging.WARNING)
 
 
+@contextmanager
+def _bar_source(path: Path) -> Iterator[BarSource]:
+    """A ``.db`` bar store is streamed from disk; a CSV is loaded into memory."""
+    if is_store(path):
+        with BarStore.open(path) as store:
+            yield store
+    else:
+        yield MemoryBars(load_csv(path))
+
+
 def _backtest(args: argparse.Namespace, settings: Settings) -> None:
-    _print_backtest(settings, load_csv(args.csv), args.journal)
+    with _bar_source(args.data) as source:
+        _print_backtest(settings, source.bars(), args.journal)
 
 
 def _demo(args: argparse.Namespace, settings: Settings) -> None:
@@ -69,22 +84,36 @@ def _print_backtest(settings: Settings, bars, journal: str | None) -> None:
 def _walkforward(args: argparse.Namespace, settings: Settings) -> None:
     from daytrader.walkforward import format_walk_forward, parse_grid, walk_forward
 
-    result = walk_forward(
-        settings, load_csv(args.csv), parse_grid(args.grid, settings.active_config),
-        train_days=args.train_days, test_days=args.test_days, min_train_trades=args.min_train_trades,
-    )
+    with _bar_source(args.data) as source:
+        result = walk_forward(
+            settings, source, parse_grid(args.grid, settings.active_config),
+            train_days=args.train_days, test_days=args.test_days, min_train_trades=args.min_train_trades,
+        )
     print(format_walk_forward(result))
 
 
 def _fetch(args: argparse.Namespace, settings: Settings) -> None:
-    from daytrader.feeds.alpaca import Credentials, fetch_bars
+    from daytrader.feeds import alpaca
 
-    start = datetime.combine(args.start, time(0), ET)
-    end = datetime.combine(args.end + timedelta(days=1), time(0), ET)  # --end is inclusive
-    bars = fetch_bars(
-        Credentials.from_env(), _symbols(args.symbols), start, end, feed=args.feed, adjustment=args.adjustment
+    symbols = _symbols(args.symbols)
+    fetch = partial(
+        alpaca.fetch_bars, alpaca.Credentials.from_env(),
+        start=datetime.combine(args.start, time(0), ET),
+        end=datetime.combine(args.end + timedelta(days=1), time(0), ET),  # --end is inclusive
+        feed=args.feed, adjustment=args.adjustment,
     )
-    print(f"saved {save_csv(bars, args.out)} bars to {args.out}")
+    if not is_store(args.out):
+        print(f"saved {save_csv(fetch(symbols), args.out)} bars to {args.out}")
+        return
+    with BarStore.create(args.out, feed=args.feed, adjustment=args.adjustment, start=args.start, end=args.end) as store:
+        stored = store.symbols()
+        for symbol in symbols:  # one symbol in memory at a time; each commits on its own
+            if symbol in stored:
+                print(f"{symbol}: already stored ({stored[symbol]} bars), skipped", flush=True)
+                continue
+            count = store.add(symbol, fetch([symbol]))
+            print(f"{symbol}: {count} bars" + ("  WARNING: no data in range" if not count else ""), flush=True)
+        print(f"{len(store.symbols())} symbols in {args.out}")
 
 
 def _paper(args: argparse.Namespace, settings: Settings) -> None:
@@ -131,14 +160,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="log every bar and show full tracebacks")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    backtest = commands.add_parser("backtest", help="replay historical 1-minute bars from CSV")
-    backtest.add_argument("csv", type=Path)
+    backtest = commands.add_parser("backtest", help="replay historical 1-minute bars from a CSV or a .db bar store")
+    backtest.add_argument("data", type=Path, help=DATA_HELP)
     backtest.set_defaults(handler=_backtest)
 
     walkforward = commands.add_parser(
         "walkforward", help="tune strategy settings on past days, judge them on the unseen days after"
     )
-    walkforward.add_argument("csv", type=Path)
+    walkforward.add_argument("data", type=Path, help=DATA_HELP)
     walkforward.add_argument("--train-days", type=int, default=120, help="trading days to pick settings on (default 120)")
     walkforward.add_argument("--test-days", type=int, default=20, help="unseen trading days to trade them on (default 20)")
     walkforward.add_argument("--min-train-trades", type=int, default=20, help="ignore settings with fewer training trades")
@@ -157,11 +186,15 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument("--seed", type=int, default=7)
     demo.set_defaults(handler=_demo)
 
-    fetch = commands.add_parser("fetch", help="download Alpaca 1-minute bars to CSV for backtesting")
+    fetch = commands.add_parser("fetch", help="download Alpaca 1-minute bars to a CSV or a .db bar store")
     fetch.add_argument("--symbols", required=True)
     fetch.add_argument("--start", type=_date, required=True, help="YYYY-MM-DD")
     fetch.add_argument("--end", type=_date, required=True, help="YYYY-MM-DD, inclusive")
-    fetch.add_argument("--out", type=Path, default=Path("data/bars.csv"))
+    fetch.add_argument(
+        "--out", type=Path, default=Path("data/bars.csv"),
+        help="a .csv (all symbols in memory, written at the end) or a .db bar store (one symbol at a time, "
+             "committed as it finishes; rerun the same command to resume after a failure)",
+    )
     fetch.add_argument("--feed", choices=["sip", "iex"], default="sip")
     fetch.add_argument(
         "--adjustment", choices=["raw", "split", "dividend", "all"], default="split",

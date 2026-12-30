@@ -13,25 +13,27 @@ test span into the next, so the out-of-sample record is a path one real account 
 taken. (Positions don't carry: every day ends flat. A position left unresolved at the end
 of a span is exited at the next span's first bar and still flags the report INCOMPLETE.)
 Train spans may reuse earlier test days; test spans never overlap.
+
+Each run reads only its own days from ``bars``. With a ``BarStore`` that's a fresh read
+from disk per run, so the history is never held in memory.
 """
 
 from __future__ import annotations
 
 import itertools
-from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, fields
 from datetime import date
 from functools import partial
 
 from daytrader.config import Settings, override, toml_value
+from daytrader.feeds.store import BarSource, MemoryBars
 from daytrader.journal import Journal
-from daytrader.market import trading_day
 from daytrader.metrics import Report, format_report, summarize, verdict
 from daytrader.models import Bar
 from daytrader.runner import BacktestResult, run_backtest
 
-Backtest = Callable[[Settings, list[Bar]], BacktestResult]
+Backtest = Callable[[Settings, Iterable[Bar]], BacktestResult]
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +75,7 @@ def windows(days: Sequence[date], *, train_days: int, test_days: int) -> list[Wi
 
 def walk_forward(
     settings: Settings,
-    bars: Sequence[Bar],
+    bars: Iterable[Bar] | BarSource,
     grid: Sequence[object],
     *,
     train_days: int,
@@ -81,21 +83,21 @@ def walk_forward(
     min_train_trades: int = 20,
     backtest: Backtest | None = None,
 ) -> WalkForwardResult:
-    """``backtest`` replaces EVERY run, train and test (tests inject fakes). By default,
+    """``bars``: a ``BarSource`` (read per run) or plain bars (held in memory).
+    ``backtest`` replaces EVERY run, train and test (tests inject fakes). By default,
     train runs are fresh backtests and test runs continue one shared account."""
-    by_day: dict[date, list[Bar]] = defaultdict(list)
-    for bar in bars:
-        by_day[trading_day(bar.ts)].append(bar)
+    source = bars if isinstance(bars, BarSource) else MemoryBars(bars)
 
     with Journal(mode="backtest") as account:
         train_backtest = backtest or run_backtest
         test_backtest = backtest or partial(run_backtest, account=account)
 
         def run(config: object, days: tuple[date, ...], run_one: Backtest) -> BacktestResult:
-            return run_one(settings.with_active_config(config), [bar for day in days for bar in by_day[day]])
+            # window days are a contiguous run of the source's days, so first..last is exactly them
+            return run_one(settings.with_active_config(config), source.bars(days[0], days[-1]))
 
         results, test_trades, unresolved, late = [], [], 0, 0
-        for window in windows(sorted(by_day), train_days=train_days, test_days=test_days):
+        for window in windows(source.days(), train_days=train_days, test_days=test_days):
             scored = [(run(config, window.train, train_backtest).report, config) for config in grid]
             eligible = [(r, config) for r, config in scored if r.trades >= min_train_trades and not _incomplete(r)]
             if not eligible:
