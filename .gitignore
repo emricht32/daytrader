@@ -11,3 +11,5 @@ data/
 *.db
 # resolved per machine: the work laptop uses an internal index, personal uses PyPI
 uv.lock
+# run_research.sh output
+results/
