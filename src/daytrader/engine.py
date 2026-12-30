@@ -11,12 +11,16 @@ on the order bars arrive in:
    a bar ``lateness_minutes`` newer arrived (bar time) or, live, ``close_due`` saw the wall
    clock pass minute end + grace. ``finish`` closes everything.
 3. A closing minute runs at its DECISION time, the minute's end (bar start + 1 minute):
-   every symbol's fills (sorted by symbol) -> portfolio checks (daily loss halt, EOD
-   flatten) on fresh marks -> strategy signals (sorted by symbol).
+   exits already due before the minute's open (missed EOD, halt, an EOD time that fell in
+   a gap with no bars) are requested -> every symbol's fills (sorted by symbol) ->
+   portfolio checks (daily loss halt, EOD flatten) on fresh marks -> strategy signals
+   (sorted by symbol).
 4. A bar for an already-closed minute, or a second bar for a symbol in an open minute, is
    ignored and journaled. If an ignored late bar belonged to a HELD symbol, the outcome it
    could have changed is unknowable: it's counted in ``late_held_bars`` and the run is
-   reported INCOMPLETE, never clean.
+5. Every exit request carries the market time it was made; it fills only on a bar that
+   STARTED at or after it. Operator commands apply at the time the session applies them,
+   so a backlog of older bars can't fill a manual exit or authorize an entry after resume.
 """
 
 from __future__ import annotations
@@ -117,18 +121,25 @@ class Engine:
         if trading_day(now) != self._day:
             self._flatten("missed_eod", at=now)
         elif self._risk.should_flatten(now):
-            self._flatten("eod", at=now)
+            self._flatten("eod", at=self._risk.flatten_time(self._day))
 
-    def set_paused(self, paused: bool, at: datetime) -> None:
-        """Operator control. Paused: no new entries; stops, targets and the EOD exit keep
-        working. Saved in the journal, so a restart stays paused."""
-        self._risk.set_paused(paused)
-        self._journal.save_paused(paused)
+    def set_paused(self, paused: bool, at: datetime) -> int:
+        """Operator control. Paused: no new entries, and approved entries not yet filled are
+        canceled; stops, targets and the EOD exit keep working. Resumed: entries decided at
+        or after ``at`` are allowed again. Saved in the journal, so a restart stays paused.
+        Returns how many pending entries the pause canceled."""
+        self._risk.set_paused(paused, at)
+        self._journal.save_paused(paused, at)
         self._journal.record_event(at, "pause" if paused else "resume", "operator")
+        if not paused:
+            return 0
+        canceled = self._broker.cancel_entries("paused")
+        self._collect(at=at)
+        return canceled
 
     def flatten_all(self, reason: str, at: datetime) -> int:
-        """Cancel pending entries and request market exits now; exits fill on each symbol's
-        next bar. Returns how many orders that touched."""
+        """Cancel pending entries and request market exits as of ``at``; each fills on the
+        first bar of its symbol starting at or after ``at``. Returns how many orders that touched."""
         return self._flatten(reason, at=at)
 
     def finish(self, reason: str) -> None:
@@ -165,7 +176,9 @@ class Engine:
         self._roll_day(minute)
         self._exposure.record(minute, minute, self._broker.account().open_symbols, bars)
         if self._risk.halted:  # idempotent; after a crash between halt and flatten, this sends the exits
-            self._flatten("halted")
+            self._flatten("halted", at=minute)
+        if self._risk.should_flatten(minute):  # EOD came due in a gap with no bars: exit at this open
+            self._flatten("eod", at=self._risk.flatten_time(self._day))
         if isinstance(self._broker, BarDriven):
             for bar in bars:
                 self._broker.process_bar(bar)
@@ -231,25 +244,27 @@ class Engine:
             return
         last_day = self._day or self._resumed_day
         if last_day is not None and last_day != day:
-            self._flatten("missed_eod")  # safety net (also after a crash): exits fill at today's first bars
+            self._flatten("missed_eod", at=minute)  # safety net (also after a crash): exits fill at today's first bars
         self._day = day
         self._exposure.forget_before(minute - timedelta(days=1))
         self._risk.start_day(day, self._broker.account().equity)
         self._journal.save_session(day, self._risk.day_start_equity, self._risk.halted)
 
     def _flatten(self, reason: str, *, at: datetime | None = None) -> int:
-        touched = self._broker.flatten_all(reason)
+        at = at or self._decided_at
+        touched = self._broker.flatten_all(reason, at)
         if touched:
             log.info("FLATTEN requested (%s): market exits fill on each symbol's next bar", reason)
-            self._journal.record_event(at or self._decided_at, "flatten", reason)
-        self._collect()
+            self._journal.record_event(at, "flatten", reason)
+        self._collect(at=at)
         return touched
 
-    def _collect(self, *, force: bool = False) -> None:
+    def _collect(self, *, force: bool = False, at: datetime | None = None) -> None:
+        """``at``: when entries canceled since the last call were canceled (default: now)."""
         for order, reason in self._broker.drain_canceled_entries():
             self._risk.release_entry(trading_day(order.placed_at or self._decided_at))
             log.info("CANCELED entry %s x%d (%s)", order.symbol, order.qty, reason)
-            self._journal.record_event(self._decided_at, "entry_canceled", f"{order.symbol} x{order.qty}: {reason}")
+            self._journal.record_event(at or self._decided_at, "entry_canceled", f"{order.symbol} x{order.qty}: {reason}")
         trades = self._broker.drain_closed_trades()
         for trade in trades:
             log.info(

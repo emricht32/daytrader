@@ -20,7 +20,6 @@ def test_december_5_2018_is_not_a_trading_day():
     assert not is_trading_day(date(2018, 12, 5))
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="EOD request misses the last available bar")
 def test_early_close_after_a_feed_gap_uses_the_remaining_regular_bar():
     day = date(2026, 11, 27)
     bars = [replace(b, ts=b.ts.replace(year=day.year, month=day.month, day=day.day)) for b in breakout()]

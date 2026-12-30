@@ -20,10 +20,16 @@ class Broker(Protocol):
         survive the bot crashing. Returns a broker order id."""
         ...
 
-    def flatten_all(self, reason: str) -> int:
-        """Cancel pending entries and send a market exit for every open position.
-        Exits fill at the next real price, never a remembered one. Idempotent; returns
-        how many entries were canceled plus exits newly requested."""
+    def cancel_entries(self, reason: str) -> int:
+        """Cancel every pending (unfilled) entry. Returns how many."""
+        ...
+
+    def flatten_all(self, reason: str, at: datetime) -> int:
+        """Cancel pending entries and send a market exit for every open position, requested
+        at ``at`` (market time). An exit fills at the next real price from a bar starting at
+        or after ``at``, never a remembered or earlier one. Idempotent (the first request
+        keeps its reason and time); returns how many entries were canceled plus exits newly
+        requested."""
         ...
 
     def drain_closed_trades(self) -> list[Trade]:
@@ -32,7 +38,7 @@ class Broker(Protocol):
 
     def drain_canceled_entries(self) -> list[tuple[BracketOrder, str]]:
         """(order, reason) for entries canceled unfilled since the last call: expired, or
-        canceled by flatten_all."""
+        canceled by cancel_entries / flatten_all."""
         ...
 
     def cancel_expired(self, now: datetime) -> None:

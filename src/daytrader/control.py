@@ -70,16 +70,16 @@ class Inbox:
 
 
 def apply_command(engine: Engine, command: str, now: datetime) -> str:
-    """Run one operator command; returns what happened, for the sender."""
+    """Run one operator command as of ``now``; returns what happened, for the sender."""
     if command == "pause":
-        engine.set_paused(True, now)
-        return "paused: no new entries; open positions keep their stop, target and EOD exit"
+        canceled = engine.set_paused(True, now)
+        return f"paused: no new entries, {canceled} pending entry(ies) canceled; open positions keep their stop, target and EOD exit"
     if command == "resume":
         engine.set_paused(False, now)
-        return "resumed: new entries allowed again"
+        return "resumed: new entries allowed again from now on"
     if command == "flatten_all":
-        engine.set_paused(True, now)  # or the next breakout buys straight back in
-        touched = engine.flatten_all("manual", now)
+        canceled = engine.set_paused(True, now)  # or the next breakout buys straight back in
+        touched = canceled + engine.flatten_all("manual", now)
         return f"paused and flattening: {touched} exit(s)/cancel(s) requested; exits fill on each symbol's next bar"
     raise ValueError(f"unknown command {command!r}")
 

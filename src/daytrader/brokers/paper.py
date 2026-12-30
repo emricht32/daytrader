@@ -75,13 +75,17 @@ class PaperBroker:
         self._order_seq += 1
         return f"paper-{self._order_seq}"
 
-    def flatten_all(self, reason: str) -> int:
-        canceled = len(self._pending)
-        self._canceled += [(order, reason) for order in self._pending.values()]
+    def cancel_entries(self, reason: str) -> int:
+        canceled = list(self._pending.values())
+        self._canceled += [(order, reason) for order in canceled]
         self._pending.clear()
+        return len(canceled)
+
+    def flatten_all(self, reason: str, at: datetime) -> int:
+        canceled = self.cancel_entries(reason)
         requested = [p for p in self._positions.values() if p.exit_requested is None]
         for position in requested:  # first reason wins: the audit trail keeps WHY it was asked
-            self._positions[position.symbol] = replace(position, exit_requested=reason)
+            self._positions[position.symbol] = replace(position, exit_requested=reason, exit_requested_at=at)
         return canceled + len(requested)
 
     def drain_closed_trades(self) -> list[Trade]:
@@ -115,8 +119,8 @@ class PaperBroker:
         position = self._positions.get(bar.symbol)
         if position is None:
             return
-        if position.exit_requested:
-            hit = (bar.open, position.exit_requested, True)
+        if _exit_due(position, bar.ts):  # the resting stop fires first if the open gaps through it
+            hit = _stop_gap(position, bar) or (bar.open, position.exit_requested, True)
         elif opened_inside_bar:
             hit = _stop_hit(position, bar)
         else:
@@ -186,18 +190,32 @@ def _expired(order: BracketOrder, moment: datetime) -> bool:
     return order.expires_at is not None and moment >= order.expires_at
 
 
+def _exit_due(position: Position, bar_start: datetime) -> bool:
+    """A requested exit can't fill on a bar that started before the request: its open
+    printed before anyone asked. Until then the stop and target still protect it."""
+    requested_at = position.exit_requested_at
+    return position.exit_requested is not None and (requested_at is None or bar_start >= requested_at)
+
+
 def _exit_hit(position: Position, bar: Bar) -> tuple[float, str, bool] | None:
     """(price, reason, is_market_fill) if this bar triggers the stop or target."""
     sign = position.side.sign
     favorable = bar.high if sign > 0 else bar.low
-    if (bar.open - position.stop) * sign <= 0:
-        return bar.open, "stop_gap", True
+    if (hit := _stop_gap(position, bar)) is not None:
+        return hit
     if _through(bar.open, position.target, sign):
         return bar.open, "target_gap", False
     if (hit := _stop_hit(position, bar)) is not None:
         return hit
     if _through(favorable, position.target, sign):
         return position.target, "target", False
+    return None
+
+
+def _stop_gap(position: Position, bar: Bar) -> tuple[float, str, bool] | None:
+    """The bar opened at or through the stop: it fills at the open, not the stop."""
+    if (bar.open - position.stop) * position.side.sign <= 0:
+        return bar.open, "stop_gap", True
     return None
 
 

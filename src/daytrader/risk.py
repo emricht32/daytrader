@@ -68,6 +68,7 @@ class RiskManager:
         self._day_start_equity = 0.0
         self._halted = False
         self._paused = False  # set by an operator (MCP pause / flatten_all); only blocks entries
+        self._resumed_at: datetime | None = None  # entries decided before this stay blocked
         self._saved_session: tuple[date, float, bool] | None = None
         self._entry_days: list[date] = []  # every entry is a day trade: we always flatten by the close
 
@@ -79,8 +80,11 @@ class RiskManager:
     def paused(self) -> bool:
         return self._paused
 
-    def set_paused(self, paused: bool) -> None:
+    def set_paused(self, paused: bool, at: datetime | None = None) -> None:
+        """Pausing blocks entries at once. Resuming at ``at`` unblocks only decisions made at
+        or after it: a backlog of older bars can't authorize a retroactive entry."""
         self._paused = paused
+        self._resumed_at = None if paused else at
 
     @property
     def day_start_equity(self) -> float:
@@ -117,9 +121,10 @@ class RiskManager:
         return self._halted
 
     def should_flatten(self, now: datetime) -> bool:
-        return now >= self._flatten_time(trading_day(now))
+        return now >= self.flatten_time(trading_day(now))
 
-    def _flatten_time(self, day: date) -> datetime:
+    def flatten_time(self, day: date) -> datetime:
+        """When ``day``'s end-of-day exit is decided."""
         before_close = datetime.combine(day, CLOSE) - datetime.combine(day, self._config.flatten_at)
         return datetime.combine(day, session_close(day), ET) - before_close
 
@@ -129,7 +134,7 @@ class RiskManager:
             return Decision.reject("equity not finite")
         if self._halted:
             return Decision.reject("halted: daily loss limit")
-        if self._paused:
+        if self._paused or (self._resumed_at is not None and now < self._resumed_at):
             return Decision.reject("paused by operator")
         if signal.symbol in c.excluded_symbols:
             return Decision.reject("excluded symbol")
@@ -167,7 +172,7 @@ class RiskManager:
         day = trading_day(decided_at)
         window_end = min(
             datetime.combine(day, session_close(day), ET) - timedelta(minutes=c.no_entry_last_minutes),
-            self._flatten_time(day),
+            self.flatten_time(day),
         )
         return min(window_end, decided_at + timedelta(minutes=c.entry_ttl_minutes))
 

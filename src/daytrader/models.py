@@ -91,7 +91,8 @@ class BracketOrder:
 @dataclass(frozen=True, slots=True)
 class Position:
     """An open position as a broker reports it: what you hold, its latest mark, and the
-    reason for a market exit already requested but not yet filled (if any)."""
+    reason for a market exit already requested but not yet filled (if any). The exit fills
+    on the first bar starting at or after ``exit_requested_at`` (None: the next bar)."""
 
     symbol: str
     side: Side
@@ -103,6 +104,7 @@ class Position:
     mark: float
     entry_commission: float = 0.0
     exit_requested: str | None = None
+    exit_requested_at: datetime | None = None
 
     @property
     def unrealized(self) -> float:

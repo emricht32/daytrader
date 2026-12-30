@@ -51,7 +51,7 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
         risk.restore_entries(journal.entry_days())
         if (session := journal.last_session()) is not None:
             risk.restore_session(*session)
-        risk.set_paused(journal.paused())
+        risk.set_paused(journal.paused(), journal.resumed_at())
         log.info(
             "resumed from journal: cash %.2f, %d open position(s)%s",
             paper.starting_cash, len(positions), ", PAUSED (no new entries)" if risk.paused else "",

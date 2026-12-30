@@ -221,6 +221,8 @@ def test_backtest_refuses_a_paper_journal(tmp_path):
 def test_unresolved_event_keeps_the_original_exit_reason():
     with Journal() as journal:
         engine = engine_with(journal)
-        engine.run(breakout() + [AFTER_ENTRY, make_bar("15:55", 101.5, 101.6, 101.4, 101.5)])
+        # EOD is requested when the 15:54 bar closes, and no bar follows it. (A 15:55 bar
+        # would now fill it: an exit that came due in a gap fills at the next open, E2.)
+        engine.run(breakout() + [AFTER_ENTRY, make_bar("15:54", 101.5, 101.6, 101.4, 101.5)])
         (detail,) = [d for _, kind, d in journal.events() if kind == "unresolved"]
         assert "eod" in detail

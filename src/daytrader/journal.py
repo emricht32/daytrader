@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS positions (
     symbol TEXT PRIMARY KEY, side TEXT NOT NULL, qty INTEGER NOT NULL,
     entry_price REAL NOT NULL, stop REAL NOT NULL, target REAL NOT NULL,
     opened_at TEXT NOT NULL, mark REAL NOT NULL, entry_commission REAL NOT NULL,
-    exit_requested TEXT
+    exit_requested TEXT, exit_requested_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     day TEXT PRIMARY KEY, start_equity REAL NOT NULL, halted INTEGER NOT NULL
@@ -55,8 +55,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 _POSITION_COLUMNS = (
     "symbol", "side", "qty", "entry_price", "stop", "target",
-    "opened_at", "mark", "entry_commission", "exit_requested",
+    "opened_at", "mark", "entry_commission", "exit_requested", "exit_requested_at",
 )
+_ADDED_COLUMNS = {"positions": {"exit_requested_at": "TEXT"}}  # newer than the first schema
 
 
 class Journal:
@@ -73,6 +74,7 @@ class Journal:
         self._db = sqlite3.connect(str(path))
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._add_missing_columns()
         if mode is not None:
             self._claim(mode)
 
@@ -87,6 +89,14 @@ class Journal:
         journal._db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
         journal._db.row_factory = sqlite3.Row
         return journal
+
+    def _add_missing_columns(self) -> None:
+        """Upgrade a journal written by an older version in place (additive only)."""
+        for table, columns in _ADDED_COLUMNS.items():
+            existing = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns.items():
+                if name not in existing:
+                    self._write(f"ALTER TABLE {table} ADD COLUMN {name} {kind}", ())
 
     def _claim(self, mode: str) -> None:
         stored = self._meta("mode")
@@ -123,11 +133,19 @@ class Journal:
         stored = self._meta("starting_cash")
         return float(stored) if stored is not None else None
 
-    def save_paused(self, paused: bool) -> None:
-        self._write("INSERT OR REPLACE INTO meta (key, value) VALUES ('paused', ?)", (str(int(paused)),))
+    def save_paused(self, paused: bool, at: datetime | None = None) -> None:
+        """A resume also saves its time: after a restart, a backlog of older bars still
+        can't buy (see RiskManager.set_paused)."""
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('paused', ?)", (str(int(paused)),))
+            if not paused and at is not None:
+                self._db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('resumed_at', ?)", (at.isoformat(),))
 
     def paused(self) -> bool:
         return self._meta("paused") == "1"
+
+    def resumed_at(self) -> datetime | None:
+        return _parse_time(self._meta("resumed_at"))
 
     def _has_history(self) -> bool:
         tables = ("decisions", "trades", "events", "positions", "sessions")
@@ -169,6 +187,7 @@ class Journal:
                     (
                         p.symbol, p.side.name, p.qty, p.entry_price, p.stop, p.target,
                         p.opened_at.isoformat(), p.mark, p.entry_commission, p.exit_requested,
+                        p.exit_requested_at.isoformat() if p.exit_requested_at else None,
                     )
                     for p in positions
                 ],
@@ -179,8 +198,7 @@ class Journal:
                 )
 
     def resume_point(self) -> datetime | None:
-        stored = self._meta("closed_through")
-        return datetime.fromisoformat(stored) if stored else None
+        return _parse_time(self._meta("closed_through"))
 
     def save_session(self, day: date, start_equity: float, halted: bool) -> None:
         self._write(
@@ -220,13 +238,14 @@ class Journal:
         return starting_cash + self.realized_pnl() - paid_entry_fees
 
     def open_positions(self) -> list[Position]:
-        rows = self._db.execute(f"SELECT {', '.join(_POSITION_COLUMNS)} FROM positions ORDER BY symbol")
+        rows = self._db.execute("SELECT * FROM positions ORDER BY symbol")  # *: a read-only reader can't migrate
         return [
             Position(
                 symbol=row["symbol"], side=Side[row["side"]], qty=row["qty"],
                 entry_price=row["entry_price"], stop=row["stop"], target=row["target"],
                 opened_at=datetime.fromisoformat(row["opened_at"]), mark=row["mark"],
                 entry_commission=row["entry_commission"], exit_requested=row["exit_requested"],
+                exit_requested_at=_parse_time(_optional(row, "exit_requested_at")),
             )
             for row in rows
         ]
@@ -245,6 +264,15 @@ class Journal:
     def _write(self, sql: str, params: tuple) -> None:
         with self._db:  # commit per write so a crash never loses the record
             self._db.execute(sql, params)
+
+
+def _optional(row: sqlite3.Row, column: str) -> object:
+    """A column an older, not yet upgraded journal may lack."""
+    return row[column] if column in row.keys() else None  # noqa: SIM118 - `in row` searches values, not names
+
+
+def _parse_time(value: object) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
 
 
 def in_use(journal_path: str | Path) -> bool:

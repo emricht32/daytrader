@@ -17,7 +17,6 @@ from test_replays import AFTER_ENTRY, TEST_1555, breakout
 from test_runner import ListFeed
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="pause gates signal approval, not a pending fill")
 def test_pause_blocks_unfilled_entry(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path) as writer:
@@ -31,7 +30,6 @@ def test_pause_blocks_unfilled_entry(tmp_path):
         assert read_status(path)["positions"] == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="manual flatten consumes a pre-request backlog bar")
 def test_manual_flatten_waits_for_post_request_bar(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path) as writer, Inbox(path) as inbox:
@@ -84,7 +82,6 @@ def test_busy_inbox_does_not_drop_protective_stop(tmp_path):
         assert [t.exit_reason for t in engine.trades] == ["stop_gap"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="resume authorizes an entry from the paused interval")
 def test_resume_does_not_buy_a_historical_breakout(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path) as writer, Inbox(path) as inbox:

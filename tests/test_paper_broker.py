@@ -3,7 +3,7 @@ import pytest
 from daytrader.brokers import BarDriven, PaperBroker, PaperConfig
 from daytrader.models import BracketOrder, Side
 
-from helpers import make_bar
+from helpers import at, make_bar
 
 NO_SLIP = PaperConfig(starting_cash=10_000, slippage_bps=0)
 
@@ -25,7 +25,7 @@ def test_entry_fills_at_next_open_with_slippage():
     broker.submit_bracket(long_order())
     broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.2))
     assert broker.account().open_symbols == {"TEST"}
-    broker.flatten_all("test")
+    broker.flatten_all("test", at("10:01"))
     broker.process_bar(make_bar("10:01", 100.2, 100.5, 100, 100.3))
     (trade,) = broker.drain_closed_trades()
     assert trade.entry_price == pytest.approx(100.1)
@@ -83,7 +83,7 @@ def test_flatten_exits_at_next_open_and_cancels_pending():
     broker.submit_bracket(long_order())
     broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.4))
     broker.submit_bracket(BracketOrder("OTHER", Side.LONG, 5, stop=9, target=12))
-    assert broker.flatten_all("eod") == 2  # one pending entry canceled, one exit requested
+    assert broker.flatten_all("eod", at("10:01")) == 2  # one pending entry canceled, one exit requested
     assert broker.drain_closed_trades() == []  # nothing sold at the remembered 100.4 close
     broker.process_bar(make_bar("10:01", 100.1, 100.2, 98.0, 98.5))  # would hit the stop too
     (trade,) = broker.drain_closed_trades()
@@ -95,9 +95,31 @@ def test_flatten_is_idempotent_and_needs_a_later_bar():
     broker = PaperBroker(NO_SLIP)
     broker.submit_bracket(long_order())
     broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.4))
-    assert broker.flatten_all("eod") == 1
-    assert broker.flatten_all("eod") == 0
+    assert broker.flatten_all("eod", at("10:01")) == 1
+    assert broker.flatten_all("eod", at("10:01")) == 0
     assert broker.account().open_symbols == {"TEST"}  # no later bar yet: still open, not sold
+
+
+def test_requested_exit_ignores_bars_that_started_before_the_request():  # C2
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.4))
+    broker.flatten_all("manual", at("10:05"))
+    broker.process_bar(make_bar("10:03", 100.4, 100.6, 100.2, 100.5))  # backlog: printed before the request
+    assert broker.drain_closed_trades() == []
+    broker.process_bar(make_bar("10:04", 100.5, 100.5, 90, 91))  # still before it, but the stop protects
+    (trade,) = broker.drain_closed_trades()
+    assert trade.exit_reason == "stop"
+
+
+def test_resting_stop_beats_a_requested_exit_when_the_open_gaps_through_it():
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(long_order())
+    broker.process_bar(make_bar("10:00", 100, 100.5, 99.5, 100.4))
+    broker.flatten_all("eod", at("10:01"))
+    broker.process_bar(make_bar("10:01", 90, 91, 89, 90))
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.exit_price, trade.exit_reason) == (90, "stop_gap")  # same price, truthful label
 
 
 def test_commissions_reconcile_with_equity():
