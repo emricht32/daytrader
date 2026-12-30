@@ -309,10 +309,12 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 3. Backtest ORB on a year+ of real data with `walkforward`; tune or replace it until the
    out-of-sample verdict says GO. **First real run (AAPL, MSFT, NVDA, AMD, META, 2025-01
    to 2026-12, 3×3 grid): NO-GO.** 316 out-of-sample trades, PF 0.75, −$7.74 per trade.
-   That run predates the validation-review fixes; re-run before reading anything new into it.
-   Research strategies 1-2 are built; 3-5 are next. The `.db` bar store streams history
-   from disk, so many-symbol runs no longer need it all in memory. State, specs and data
-   blockers: `HANDOFF_STRATEGIES.md`.
+   That run predated the validation-review fixes. **Re-run on the fixed engine
+   (`run_research.sh`): still NO-GO**: 5 symbols PF 0.91 (212 trades), 100 symbols PF
+   0.83 (235). Both are capped by the PDT guard. Research strategies 1 (PF 0.52, no
+   better than its benchmark) and 2 (PF 1.11 vs 1.00) are NO-GO too. 3-5 are next. The
+   `.db` bar store held a 100-symbol walk-forward at 43 MB peak. Results, state, specs
+   and data blockers: `HANDOFF_STRATEGIES.md`.
 4. (done) MCP server: `status`, `pnl`, `pause`, `resume`, `flatten_all` (`daytrader mcp`)
 5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
 6. Optional: once-a-day LLM journal review (a few thousand tokens per day)

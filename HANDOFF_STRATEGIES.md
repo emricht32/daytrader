@@ -1,10 +1,10 @@
-# Handoff: research strategies (state as of the bar-store change on top of `4a0bc80`, 2026-12-29)
+# Handoff: research strategies (state as of `b0abba4` plus the first real-data runs, 2026-12-29)
 
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (311 tests,
-about 11 s) and the commands quoted. In a sandbox that blocks loopback sockets,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (312 tests,
+about 13 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
 it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials`.
@@ -27,17 +27,56 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 
 | Item | State |
 |---|---|
-| Plain ORB (`orb`, the original) | **NO-GO** on real data: 5 symbols, 2025-01 to 2026-12, walk-forward 3x3 grid: 316 OOS trades, PF 0.75, -$7.74/trade, 10.4% DD. The best setting changed nearly every window. Run on `39faf07`, 13 commits **before** the validation fixes (continuous-account walk-forward, commission-aware sizing...): direction stands, exact numbers need a re-run. |
-| Strategy 1 `spy_momentum` | Implemented, tested (`421c587`). **Never run on real data.** |
-| Strategy 2 `rvol_orb` | Implemented, tested (`4b36e8b`). **Never run on real data.** |
+| Plain ORB (`orb`, the original) | **NO-GO**, re-run on the fixed engine (section 2.1): 5 symbols PF 0.91, 100 symbols PF 0.83. Both are PDT-capped (see the note there). |
+| Strategy 1 `spy_momentum` | **NO-GO** (section 2.1). The rule doesn't beat its every-day benchmark. Treat it as dead. |
+| Strategy 2 `rvol_orb` | **NO-GO** (section 2.1), PF 1.11 vs 1.00 for its benchmark on 100 names chosen today. The only run that beat its benchmark. |
 | Strategy 3 slot momentum | Not started. Spec in section 5. |
 | Strategy 5 reversal | Not started. Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | Not started. Needs a separate two-leg simulator; blocked on data (industry, borrow). |
-| Scaling past a handful of symbols | **Plumbing done**: the `.db` bar store streams from disk, and `fetch` into it resumes (section 6). **Never run at scale**: speed and disk size on hundreds of symbols aren't measured. A point-in-time universe is still missing. |
+| Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
-`4b36e8b` (S2), `4a0bc80` (this doc), then the bar store (not committed yet). The ORB
-walk-forward output is in the README roadmap.
+`4b36e8b` (S2), `4a0bc80` (this doc), `a6c1937` (bar store), `91751cf` (`run_research.sh`),
+`b0abba4` (walk-forward progress).
+
+### 2.1 First real-data results (`run_research.sh` on `b0abba4`, 2026-12-29)
+
+All on Alpaca SIP minute bars. S1 uses SPY 2016-01-01..2026-12-01 (`--adjustment all`).
+The rest use 2025-01-01..2026-12-01 (split-adjusted). "100 symbols" is the fixed list in
+`run_research.sh`: names large and liquid **today**, so it carries survivorship bias.
+
+| Run | Trades | PF | Per trade | Closed-trade DD | Verdict |
+|---|---|---|---|---|---|
+| S1 rule, 15:30-15:55 | 1,515 | 0.52 | -$2.51 | 15.2% | NO-GO |
+| S1 benchmark, every day | 2,721 | 0.55 | -$2.32 | 25.5% | NO-GO |
+| S1 rule, to the close | 1,515 | 0.47 | -$3.05 | 18.5% | NO-GO |
+| ORB walk-forward, 5 symbols, OOS | 212 | 0.91 | -$2.60 | 4.5% | NO-GO |
+| ORB walk-forward, 100 symbols, OOS | 235 | 0.83 | -$5.17 | 8.4% | NO-GO |
+| S2 rule, 100 symbols | 761 | 1.11 | +$2.25 | 4.7% | NO-GO |
+| S2 benchmark (`volume_filter=false`) | 4,600 | 1.00 | -$0.02 | 17.7% | NO-GO |
+
+Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
+reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).
+
+What they say:
+- **S1: no edge from the morning signal.** The rule loses about as much per trade as
+  buying every day. Inference, not verified: -0.02 R at a 2% stop is about -4 bps per
+  trade, close to the 2 bps slippage per market fill (`config.toml`). So the trades are
+  roughly flat before costs, and costs are the loss.
+- **ORB: the fixes made it less bad, not good.** Old run (`39faf07`): 316 trades, PF 0.75,
+  -$7.74 per trade. On the 5 symbols, no train span reaches PF 1.3 even in sample (best
+  1.27), and the chosen setting changes nearly every window.
+- **ORB trade counts are PDT-capped (inference from the numbers).** The ORB runs use the
+  default risk settings, so `enforce_pdt` is on: 3 day trades per 5 business days once
+  equity is under $25k, and it starts at exactly $25k. ~360 test days x 3/5 is about 216
+  trades, which fits both 212 and 235. So the 100-symbol run is **not** "ORB on 100
+  symbols". It is the first breakout the engine sees in about 3 of every 5 days, and
+  which one that is depends on processing order. To measure the rule itself, re-run with
+  `--set risk.enforce_pdt=false`, like the S1 and S2 configs. The rejection counts aren't
+  in the walk-forward report, so this isn't confirmed from output.
+- **S2 beats its benchmark but misses the GO bar.** The benchmark's rejections (8,251 for
+  max open positions, 3,286 for max trades per day) mean the position limits, not the
+  signal, pick its trades.
 
 ## 3. What the engine gives a strategy
 
@@ -211,12 +250,26 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
        `backtest` on a store prints the same report as on the CSV.
      - Opening a missing file, a journal or a non-store `.db` is an error, never an empty
        store. Reads are read-only (`mode=ro`).
-   - **Not measured yet:** read speed and file size at 100+ symbols. The estimate is ~55
-     bytes per row (about 5 GB for 93M bars). Walk-forward re-reads every train window once
-     per grid point: a 3x3 grid over ~20 windows is ~180 window reads, each about 120/480
-     of the data. If that's too slow, the cheap fix is to read each train window once and
-     feed all grid points from it (memory = one window), or to run grid points in parallel
-     processes.
+   - **Measured at 100 symbols** (`run_research.sh`, owner's home machine, macOS
+     `/usr/bin/time -l`), 100 symbols x 2025-01-01..2026-12-01, about 18.6M bars:
+
+     | | Measured |
+     |---|---|
+     | Peak memory, ORB 3x3 walk-forward | **42.6 MB** (in memory it would be ~4.9 GB) |
+     | Peak memory, S2 backtests | 36-44 MB |
+     | Store file | 1.0 GB, about 57 bytes per bar |
+     | `fetch`, 100 symbols | 2,267 s (38 min) |
+     | S2 backtest | 73-80 s, about 240k bars/s |
+     | ORB 3x3 walk-forward (18 windows) | 2,968 s (49.5 min) |
+     | S1 backtest, SPY, 1.07M bars | 10.7 s |
+
+     Linear guess for 500 symbols: a ~3 h fetch, ~5 GB file, ~4 h per 3x3 walk-forward,
+     memory flat. Reads cost more than the engine: on synthetic data here, about 480k
+     bars/s read from the store vs 1.8M bars/s for the engine on in-memory bars. About 40%
+     of read time is `Bar` construction and validation; caching timestamps saves only
+     ~7%. If 500-symbol walk-forwards are needed, run grid points in parallel processes
+     (the speedup is about the core count). Holding a train window in memory to share
+     across grid points would cost ~1.2 GB per window at 100 symbols.
    - **No CSV-to-store import.** An existing CSV keeps working as a CSV. To move it to a
      store, refetch it with `--out x.db`.
    - **Point-in-time universe:** there's no list of what was listed and liquid on each past
@@ -227,15 +280,16 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
 
 ## 7. Recommended next steps
 
-1. **Run S1 and S2 on real data now.** S1 needs only SPY (small); S2 is meaningful on a
-   few dozen liquid names, with the survivorship caveat stated. Fetch S2's universe into a
-   `.db` store. Re-run the ORB walk-forward on current `main` so the baseline matches the
-   fixed engine.
-2. **Measure the store at scale** (done except for this): fetch ~100 symbols into a `.db`
-   and time one `backtest` and one `walkforward`. Record speed and file size in section 6.
-   Optimize only if it's actually too slow.
+1. ~~Run S1 and S2 on real data; re-run the ORB walk-forward~~ **Done** (section 2.1):
+   all NO-GO.
+2. ~~Measure the store at scale~~ **Done** (section 6): flat memory, ~50 min per
+   100-symbol 3x3 walk-forward.
 3. **S3**, with the full-session series variant and a decision on how to compute the
-   benchmark.
+   benchmark. It holds half-hour, equal-dollar positions like S1. If S1's losses are
+   costs (section 2.1), S3 needs more than ~4 bps per trade before costs just to break
+   even.
+   - Optional, cheap: re-run the ORB walk-forward with `--set risk.enforce_pdt=false` to
+     see the rule without the PDT cap.
 4. **S5** only after historical quotes are confirmed (otherwise it can't meet its spec),
    plus an earnings source.
 5. **S4** last, as a separate two-leg simulator, after industry and borrow data are found.
