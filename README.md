@@ -86,15 +86,18 @@ Register it with your MCP client (Claude Desktop, Code Puppy, ...), using absolu
 
 | Tool | Does |
 |---|---|
-| `status` | running?, paused / halted, equity, open positions with marks (refreshed every minute) |
-| `pnl` | today's and total P&L, today's closed trades |
-| `pause` | no new entries; open positions keep their stop, target and EOD exit. Survives restarts |
-| `resume` | allows entries again |
-| `flatten_all` | pauses, cancels pending entries, exits everything at market on each symbol's next bar |
+| `status` | running?, paused / halted, equity, open positions with marks; each mark has its own time (`mark_at`): a symbol with no recent bar keeps an old mark |
+| `pnl` | P&L of the latest session day in the journal (`day`; not necessarily today), total P&L, that day's closed trades |
+| `pause` | no new entries, and approved entries not yet filled are canceled; open positions keep their stop, target and EOD exit. Survives restarts |
+| `resume` | allows entries decided from that moment on (a backlog of bars from the pause can't trigger catch-up entries) |
+| `flatten_all` | pauses, cancels pending entries, exits everything at market on each symbol's first bar that starts after the request |
 
 The server only **reads** the journal (read-only, no lock), so the session stays its only
-writer. Commands go into a small inbox file next to it; the session applies them within
-about a second and the tool returns the result. If no session is running, the command is
+writer. Each reply reads the journal in one transaction, so its numbers belong together.
+Commands go into a small inbox file next to it; the session applies them within
+about a second and the tool returns the result. A busy inbox delays a command, never the
+trading loop, and a command is applied once even if its acknowledgement must be retried.
+If no session is running, the command is
 queued and applies on the next `daytrader paper` start (`status` shows `queued_commands`).
 Nothing in the MCP server can open a position, change a risk limit or reach a broker.
 
@@ -127,6 +130,9 @@ uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid r
   trades that setting once on the next `--test-days` (default 20).
 * The verdict uses **only the test-day trades**. Grid names are `[strategy.orb]` keys,
   checked like the config file. Risk limits are never tuned.
+* The test spans are traded as **one account**: cash, the PDT count and the per-day limits
+  carry from one span into the next, so the out-of-sample record is a path a real account
+  could have taken. (Each training run starts from fresh starting cash.)
 * Read the per-window lines too. If the chosen setting changes every window, there's
   probably no stable edge to find.
 
@@ -157,7 +163,10 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
 * **Paper fills lean pessimistic.** Entries and flatten exits fill at the next bar's open,
   market fills pay slippage, and a bar that touches both stop and target counts as a stop.
   Entries are limits 0.1 R past the signal price (`entry_limit_r`), and size assumes the
-  fill is at that limit, so a worse fill still can't lose more than the per-trade risk.
+  fill is at that limit and pays both commissions, so a stop-out from the limit loses at
+  most the per-trade risk. That is *planned* risk: an open that gaps through the stop
+  loses more. An entry filled inside a bar can't take profit on that same bar (its stop
+  can still hit).
   Resting limits (take-profits, an entry limit the open missed) fill only when price
   trades through them by a tick, not on a touch.
 * **Order-independent minutes.** Bars are processed a whole minute at a time, decided at the
@@ -173,7 +182,7 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
 
 | Rule | Default |
 |---|---|
-| Risk per trade | 0.5% of equity, sized from the entry limit (0.1 R worse than the signal) |
+| Risk per trade | 0.5% of equity, sized from the entry limit (0.1 R worse than the signal), both commissions included |
 | Max notional per position | 25% of equity |
 | Daily loss kill switch | −2% → stop for the day, market exits on the next bars |
 | Max open positions / trades per day | 2 / 4 |
@@ -191,13 +200,17 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
 * Intrabar order of high/low is unknown; the stop-first assumption is deliberate.
 * Pending (unfilled) entries are not persisted: a crash drops them, which is the safe side.
 * Starting the paper session after 09:45 ET means no ORB trades that day (no opening range).
+* The market calendar lists one-off closures from 2001 on; early-close rules are checked
+  against the 2025 and 2026 NYSE calendars only.
 
 ## Roadmap
 
 1. (done) Core engine, paper broker, risk manager, ORB strategy, backtests
 2. (done) Alpaca history (`fetch`) and live paper trading (`paper`)
 3. Backtest ORB on a year+ of real data with `walkforward`; tune or replace it until the
-   out-of-sample verdict says GO
+   out-of-sample verdict says GO. **First real run (AAPL, MSFT, NVDA, AMD, META, 2025-01
+   to 2026-12, 3×3 grid): NO-GO.** 316 out-of-sample trades, PF 0.75, −$7.74 per trade.
+   That run predates the validation-review fixes; re-run before reading anything new into it.
 4. (done) MCP server: `status`, `pnl`, `pause`, `resume`, `flatten_all` (`daytrader mcp`)
 5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
 6. Optional: once-a-day LLM journal review (a few thousand tokens per day)
