@@ -193,8 +193,9 @@ class FakeAlpaca:
         self.fail_once = set(fail_once)
         self.requests: list[list[str]] = []
 
-    def __call__(self, credentials, symbols, *, start, end, feed, adjustment):
+    def __call__(self, credentials, symbols, *, start, end, feed, adjustment, timeframe="1Min"):
         self.requests.append(list(symbols))
+        self.timeframe = timeframe
         if failing := self.fail_once & set(symbols):
             self.fail_once -= failing
             raise alpaca.AlpacaError("Alpaca data API returned 429: rate limited")

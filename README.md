@@ -470,6 +470,57 @@ uv run daytrader --config $C backtest data/stocks100.db --paired      # any stor
 See the [six-strategy review](HANDOFF_STRATEGIES_REVIEW.md) for reported results, replayed
 counterexamples and the checks needed before comparing these strategies on unseen dates.
 
+## Daily strategies: holding for days to months (`daily`)
+
+None of the intraday rules beat its benchmark. The two best-documented effects in equity
+markets work on a longer clock, so `daily` is a separate, much simpler simulator
+(`src/daytrader/daily/`): one bar per symbol per day, long only, positions held overnight.
+
+* **Timing.** After each close the strategy sees history through that close and may set
+  target weights. They trade at the **next day's open**, never at the close they were
+  decided on. Sells first, then buys, whole shares, never on margin.
+* **Costs.** `paper.slippage_bps` per side on every fill (default 2), no commission.
+* **No churn.** A target equal to the current one isn't re-traded; weights drift with
+  prices between rebalances.
+* **Gaps.** A symbol without a bar on a rebalance day can't trade: its position stays,
+  marked at its last close.
+* **Comparison.** Each strategy runs next to its benchmark from the same cash and costs.
+  The paired block is the intraday one with 21-day blocks (monthly rebalances make
+  differences persist) and a year (252 days) minimum.
+
+| Strategy | Rule | Benchmark |
+|---|---|---|
+| `momentum` | Cross-sectional 12-1 momentum (Jegadeesh & Titman 1993). On the last trading day of each month, every stock with a close today, 21 and 252 sessions ago, price ≥ $5 and 63-session median dollar volume ≥ $25M is scored by its return from 252 to 21 sessions ago (the latest month is skipped: it tends to reverse). Hold the top `top_n` (10), equal weight. | The same eligible stocks, all of them, equal weight, rebalanced on the same days. |
+| `trend` | Hold SPY while its close is above its 200-day average, cash otherwise (Faber 2007). | Hold SPY from the same day (the first close with 200 days of history). |
+
+```sh
+# daily bars: a .csv (the .db store holds minute bars only); 'all' folds in dividends
+uv run daytrader fetch --timeframe 1Day --adjustment all --symbols "$U,SPY" \
+  --start 2016-01-01 --end 2026-12-01 --out data/daily.csv
+uv run daytrader daily data/daily.csv --strategy momentum
+uv run daytrader --set paper.slippage_bps=0 daily data/daily.csv --strategy trend --param sma_days=200
+# or ./run_daily.sh: fetch once, both strategies at 2 and 0 bps
+```
+
+Read before trusting a number:
+
+* **Survivorship.** The universe is today's 100 names. Over ten years that flatters
+  momentum and its benchmark alike (the losers that dropped out aren't there), and the
+  paired difference less so, but not to zero.
+* **Unverified:** whether Alpaca's daily open includes pre-market prints. If it does, the
+  next-open fill is slightly optimistic for both arms.
+* **The trend filter is a risk control, not a return engine.** Its published benefit is a
+  smaller drawdown at a similar or lower return. "NO EVIDENCE" on the return difference
+  with a much smaller max drawdown is the expected, and useful, outcome.
+* **Fractional shares.** With whole shares, 1% of $25k in a $300 stock is zero shares,
+  and the 100-name benchmark sat 28% in cash on the random walk below (the rule 12%).
+* **Random-walk check** (100 names + SPY, 2,743 days, Gaussian daily returns, drift +3
+  bps, sd 1.5%, seed 3, 2 bps): momentum +198.73% vs +115.48%, trend +0.68% vs −83.95%,
+  both **NO EVIDENCE**. Holding 10 random names instead of 100 can make more by luck; the
+  paired verdict doesn't call it skill.
+* `--param` changes a strategy setting; `benchmark` can't be set, the benchmark always
+  runs alongside. Don't tune: run the defaults once.
+
 ## Architecture
 
 ```

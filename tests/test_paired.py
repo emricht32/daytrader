@@ -178,7 +178,7 @@ def test_cash_cannot_beat_a_costly_benchmark():
 def test_persistent_weekly_differences_widen_the_blocked_interval():
     """Recheck: four weeks of +10, +10, +10, -5 bps, each repeated on 5 days. Treated as 20
     independent days the interval excludes zero; as 4 blocks it doesn't."""
-    from daytrader.paired import _interval
+    from daytrader.paired import interval as _interval
 
     weekly = [10.0, 10.0, 10.0, -5.0]
     _, _, _, low, high = _interval([d for d in weekly for _ in range(5)])

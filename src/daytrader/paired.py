@@ -105,13 +105,13 @@ def compare(
     rule_returns, rule_turnover = daily_returns(rule, days, starting_cash)
     bench_returns, bench_turnover = daily_returns(benchmark, days, starting_cash)
     diffs = [(r - b) * 10_000 for r, b in zip(rule_returns, bench_returns, strict=True)]
-    mean, stdev, t_stat, low, high = _interval(diffs)
+    mean, stdev, t_stat, low, high = interval(diffs)
     blocks = [statistics.fmean(diffs[i : i + BLOCK_DAYS]) for i in range(0, len(diffs) - BLOCK_DAYS + 1, BLOCK_DAYS)]
-    _, _, _, block_low, block_high = _interval(blocks) if blocks else (0.0, 0.0, 0.0, -math.inf, math.inf)
+    _, _, _, block_low, block_high = interval(blocks) if blocks else (0.0, 0.0, 0.0, -math.inf, math.inf)
     bench_exposure = statistics.fmean(bench_turnover)
     scale = statistics.fmean(rule_turnover) / bench_exposure if bench_exposure > 0 else 0.0
     matched = [(r - scale * b) * 10_000 for r, b in zip(rule_returns, bench_returns, strict=True)]
-    matched_mean, _, _, matched_low, matched_high = _interval(matched)
+    matched_mean, _, _, matched_low, matched_high = interval(matched)
     return Paired(
         len(days),
         _arm(rule, days, rule_returns, rule_turnover, halts[0]),
@@ -162,7 +162,7 @@ def format_paired(p: Paired, control: str = "Benchmark") -> str:
     ])
 
 
-def _interval(values: Sequence[float]) -> tuple[float, float, float, float, float]:
+def interval(values: Sequence[float]) -> tuple[float, float, float, float, float]:
     """(mean, sd, t, low, high) of the mean, normal approximation."""
     mean = statistics.fmean(values)
     stdev = statistics.stdev(values) if len(values) > 1 else 0.0

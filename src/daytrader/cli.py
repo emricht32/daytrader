@@ -1,5 +1,6 @@
-"""Command line: backtest, demo, walkforward, fetch (Alpaca history), paper (Alpaca live
-bars) and mcp (control a running paper session from an AI assistant)."""
+"""Command line: backtest, demo, walkforward, fetch (Alpaca history), daily (multi-day
+holding strategies), paper (Alpaca live bars) and mcp (control a running paper session
+from an AI assistant)."""
 
 from __future__ import annotations
 
@@ -9,13 +10,14 @@ import logging
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import TextIO
 
-from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings, override
+from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings, override, toml_value
 from daytrader.control import SESSION_BUSY_TIMEOUT, Inbox
 from daytrader.feeds import BarSource, BarStore, MemoryBars, is_store, load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
@@ -165,8 +167,10 @@ def _fetch(args: argparse.Namespace, settings: Settings) -> None:
         alpaca.fetch_bars, alpaca.Credentials.from_env(),
         start=datetime.combine(args.start, time(0), ET),
         end=datetime.combine(args.end + timedelta(days=1), time(0), ET),  # --end is inclusive
-        feed=args.feed, adjustment=args.adjustment,
+        feed=args.feed, adjustment=args.adjustment, timeframe=args.timeframe,
     )
+    if args.timeframe != "1Min" and is_store(args.out):
+        raise SystemExit("--timeframe 1Day: save to a .csv (a .db bar store holds minute bars only)")
     if not is_store(args.out):
         print(f"saved {save_csv(fetch(symbols), args.out)} bars to {args.out}")
         return
@@ -179,6 +183,35 @@ def _fetch(args: argparse.Namespace, settings: Settings) -> None:
             count = store.add(symbol, fetch([symbol]))
             print(f"{symbol}: {count} bars" + ("  WARNING: no data in range" if not count else ""), flush=True)
         print(f"{len(store.symbols())} symbols in {args.out}")
+
+
+def _daily(args: argparse.Namespace, settings: Settings) -> None:
+    from daytrader import daily
+
+    config_cls, _ = daily.DAILY_STRATEGIES[args.strategy]
+    params = {}
+    for spec in args.param:
+        key, sep, text = spec.partition("=")
+        if not sep or key.strip() == "benchmark":
+            raise SystemExit(f"--param {spec!r}: expected KEY=VALUE (the benchmark always runs alongside)")
+        try:
+            params[key.strip()] = toml_value(text)
+        except ValueError:
+            params[key.strip()] = text.strip()
+    config = override(config_cls(), params)
+    bars = load_csv(args.data)
+    run = partial(daily.simulate, bars=bars, starting_cash=settings.paper.starting_cash,
+                  slippage_bps=settings.paper.slippage_bps)
+    rule = run(daily.build(args.strategy, config))
+    control = run(daily.build(args.strategy, replace(config, benchmark=True)))
+    if not rule.days:
+        raise SystemExit(f"no bars in {args.data}")
+    print(f"{args.strategy} {rule.days[0]} .. {rule.days[-1]}, {len(rule.days)} days, "
+          f"slippage {settings.paper.slippage_bps:g} bps per side, starting cash ${settings.paper.starting_cash:,.0f}")
+    print(daily.format_stats("Rule", rule))
+    print(daily.format_stats("Benchmark", control))
+    print()
+    print(daily.compare_daily(rule, control))
 
 
 def _paper(args: argparse.Namespace, settings: Settings) -> None:
@@ -272,10 +305,25 @@ def _parser() -> argparse.ArgumentParser:
     )
     fetch.add_argument("--feed", choices=["sip", "iex"], default="sip")
     fetch.add_argument(
+        "--timeframe", choices=["1Min", "1Day"], default="1Min",
+        help="1Min (default) for the intraday engine; 1Day (to a .csv) for the daily simulator",
+    )
+    fetch.add_argument(
         "--adjustment", choices=["raw", "split", "dividend", "all"], default="split",
         help="price adjustment; 'all' also removes dividend drops (needed by spy_momentum's prior close)",
     )
     fetch.set_defaults(handler=_fetch)
+
+    daily_cmd = commands.add_parser(
+        "daily", help="hold for days to months: simulate a daily strategy and its benchmark on daily bars"
+    )
+    daily_cmd.add_argument("data", type=Path, help="daily bars: a .csv from fetch --timeframe 1Day --adjustment all")
+    daily_cmd.add_argument("--strategy", choices=["momentum", "trend"], required=True)
+    daily_cmd.add_argument(
+        "--param", action="append", default=[], metavar="KEY=VALUE",
+        help="override one strategy setting, repeatable, e.g. --param top_n=20 (costs: --set paper.slippage_bps=1)",
+    )
+    daily_cmd.set_defaults(handler=_daily)
 
     paper = commands.add_parser("paper", help="paper trade live Alpaca minute bars with the built-in paper broker")
     paper.add_argument("--symbols", required=True)

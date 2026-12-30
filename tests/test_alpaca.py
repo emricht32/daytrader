@@ -62,6 +62,21 @@ def test_fetch_pages_filters_to_regular_session_and_sorts():
     assert calls[1][0]["page_token"] == ["p2"]
 
 
+def test_daily_bars_are_requested_as_1day_and_kept_at_midnight_et():
+    calls = []
+
+    def fake_get(url, headers):
+        calls.append(parse_qs(urlparse(url).query))
+        return {"bars": {"SPY": [raw_bar("2026-01-05T05:00:00Z"), raw_bar("2026-01-06T05:00:00Z")]}}
+
+    start, end = datetime.combine(date(2026, 1, 5), time(0), ET), datetime.combine(date(2026, 1, 7), time(0), ET)
+    bars = fetch_bars(CREDS, ["SPY"], start, end, timeframe="1Day", http_get=fake_get)
+    assert calls[0]["timeframe"] == ["1Day"]
+    assert [b.ts.date() for b in bars] == [date(2026, 1, 5), date(2026, 1, 6)]  # not dropped as pre-market
+    with pytest.raises(ValueError, match="timeframe"):
+        fetch_bars(CREDS, ["SPY"], start, end, timeframe="1Hour", http_get=fake_get)
+
+
 def test_trade_count_and_vwap_are_kept_when_alpaca_sends_them():
     bar = parse_bar("AAPL", raw_bar("2026-01-05T14:30:00Z") | {"n": 57, "vw": 100.42})
     assert (bar.trades, bar.vwap) == (57, 100.42)

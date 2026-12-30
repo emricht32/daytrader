@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (437 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (450 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -37,8 +37,9 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
 | Strategy A `participation_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +32.89% vs -9.91%, daily diff +7.43 bps [-2.85, +17.71]. Trade count carries it; VWAP adds nothing. Count-only (+41.01%) is the candidate for one untouched-range test. |
 | Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
-| Strategy D `burst_scalp` | Implemented, tested (README section D). **Never run on real data.** Runs on any store (no trade counts needed): `--config configs/burst_scalp.toml backtest data/stocks100.db --paired`. |
+| Strategy D `burst_scalp` | **NO-GO, no evidence vs benchmark** (section 2.1): -50.22% on 7,956 trades vs -50.92% for its benchmark. Gross about zero; costs are the whole loss. Treat it as dead. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
+| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Built, not yet run on real data.** A separate daily simulator (`daytrader daily`, README "Daily strategies"), each paired with its benchmark. Run `./run_daily.sh` once with the defaults; don't tune. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
@@ -108,6 +109,45 @@ What it says (development data, 2025-2026 has been seen):
   basket; it trades on 116 of 480 days.
 - The 55 loss-limit days are the benchmark's: a 100%-invested basket trips the -2%
   kill switch on about 12% of days, which also truncates its losers and winners.
+
+**D, burst scalp (owner's run on `b24c841`, 2026-12-30, `data/stocks100.db`, 480 days).**
+
+| Arm | Trades | Return | PF | Avg R | Per trade | Notes |
+|---|---|---|---|---|---|---|
+| Rule | 7,956 | -50.22% | 0.72 | -0.15 | -$1.58 | 1,662 "max trades per day" rejections: ~17 trades a day |
+| Benchmark | 9,192 | -50.92% | 0.80 | -0.11 | -$1.38 | 20 a day, every day (the cap) |
+
+Paired: +0.23 bps/day [-4.34, +4.80]; same exposure -1.73 bps [-5.86, +2.41]. NO
+EVIDENCE. Inference from the numbers: 25% positions on an account falling from $25k to
+$12.5k are ~$3-6k, so -$1.58 is about -3 to -4 bps a trade, about the 4 bps of slippage per
+round trip. 17 round trips a day x 25% x 4 bps is ~17 bps a day: 480 days of that is the
+-50%. **The volume burst adds nothing before costs, and costs at this turnover are
+ruinous.** **Confirmed by the slippage sensitivity below: even at zero cost D loses.** Same lesson
+as S1 and S3, stronger: holds of minutes need
+several bps of gross edge per trade, and minute bars can't model the spread a real scalp
+pays on top.
+
+**Slippage sensitivity (owner's run on `b24c841`, 2026-12-30; its output has the
+"Same exposure" line that commit added).** Commission is already $0 in every
+config; the cost is `paper.slippage_bps` (default 2 per market fill, standing in for
+spread and impact). Re-run at 0 and 1:
+
+| Run | slip 0 | slip 1 | slip 2 (default) |
+|---|---|---|---|
+| D rule | -8.90%, PF 0.96 | -33.46%, PF 0.82 | -50.22%, PF 0.72 |
+| D benchmark | -4.31%, PF 0.99 | -32.40%, PF 0.88 | -50.92%, PF 0.80 |
+| S2 rule (763 trades) | +9.63%, PF 1.15 | +8.15%, PF 1.13 | not re-run on `b24c841` (PF 1.11 on pre-review `b0abba4`) |
+| S2 benchmark (4,600) | +15.12%, PF 1.06 | +6.62%, PF 1.02 | not re-run (PF 1.00 on `b0abba4`) |
+
+Paired, every run: NO EVIDENCE. S2 same-exposure difference +1.45 bps/day [-1.42, +4.31]
+at slip 0 and +1.43 [-1.44, +4.29] at slip 1.
+- **D has no gross edge**: it loses with free fills, and the burst does worse than no
+  burst. Dead regardless of broker.
+- **S2's breakout has a small gross edge** (both arms positive at slip 0-1), and the RVOL
+  filter's advantage per unit of exposure is a steady ~+1.4 bps/day, not yet significant.
+  The rule trades 0.15x equity a day, so it barely cares about slippage; the benchmark
+  (0.91x) does. S2 remains the best candidate for the untouched-range test, alongside A
+  count-only.
 
 Next (owner's call): freeze "A, count only" (`use_vwap=false`) as the candidate and
 judge it once, `--paired` against the benchmark, on an untouched range (a 2021-2024

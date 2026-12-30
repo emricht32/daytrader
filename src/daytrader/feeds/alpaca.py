@@ -37,6 +37,7 @@ HttpGet = Callable[[str, Mapping[str, str]], dict]
 
 
 ADJUSTMENTS = ("raw", "split", "dividend", "all")
+TIMEFRAMES = ("1Min", "1Day")
 
 
 class AlpacaError(RuntimeError):
@@ -111,9 +112,12 @@ def fetch_bars(
     *,
     feed: str = "sip",
     adjustment: str = "split",
+    timeframe: str = "1Min",
     http_get: HttpGet = _http_get,
 ) -> list[Bar]:
-    """Regular-session 1-minute bars in [start, end), sorted by time. ``adjustment``:
+    """Regular-session 1-minute bars in [start, end), sorted by time; or with ``timeframe``
+    "1Day", Alpaca's daily bars (stamped midnight ET, so ``trading_day`` is their date).
+    ``adjustment``:
     "split" (default) or "all" (splits and dividends: a price compared across days, like
     a prior close, then has no artificial drop on an ex-dividend date); also "raw",
     "dividend". Every bar in one file must use one adjustment.
@@ -122,9 +126,12 @@ def fetch_bars(
     """
     if adjustment not in ADJUSTMENTS:
         raise ValueError(f"adjustment must be one of {ADJUSTMENTS}, got {adjustment!r}")
+    if timeframe not in TIMEFRAMES:
+        raise ValueError(f"timeframe must be one of {TIMEFRAMES}, got {timeframe!r}")
+    keep = _regular_session if timeframe == "1Min" else (lambda bar: True)
     params: dict[str, str | int] = {
         "symbols": ",".join(symbols),
-        "timeframe": "1Min",
+        "timeframe": timeframe,
         "start": _rfc3339(start),
         "end": _rfc3339(end),
         "limit": PAGE_LIMIT,
@@ -136,7 +143,7 @@ def fetch_bars(
     while True:
         page = http_get(f"{BARS_URL}?{urllib.parse.urlencode(params)}", credentials.headers)
         for symbol, raw_bars in (page.get("bars") or {}).items():
-            bars.extend(bar for bar in (parse_bar(symbol, raw) for raw in raw_bars) if _regular_session(bar))
+            bars.extend(bar for bar in (parse_bar(symbol, raw) for raw in raw_bars) if keep(bar))
         token = page.get("next_page_token")
         if not token:
             break
