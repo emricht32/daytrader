@@ -66,7 +66,6 @@ def test_status_is_one_committed_account_state(tmp_path, monkeypatch):
         assert observed in (before, after)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="an inbox acknowledgement timeout aborts bar processing")
 def test_busy_inbox_does_not_drop_protective_stop(tmp_path):
     path = tmp_path / "paper.db"
     with Journal(path) as writer, Inbox(path) as inbox, Inbox(path) as sender:

@@ -4,10 +4,15 @@ Commands go into their own small SQLite inbox next to the journal
 (``<journal>.control.db``), so the journal keeps exactly one writer: the session. The
 session drains the inbox once a tick, applies each command through the Engine, and writes
 the result back. Commands sent while no session runs wait for the next one.
+
+The inbox is a side channel: if it's busy or broken, the session logs it and keeps
+trading (stops, targets and the EOD exit never wait on it). A command is applied once and
+its acknowledgement retried until it sticks.
 """
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,7 +20,9 @@ from pathlib import Path
 
 from daytrader.engine import Engine
 
+log = logging.getLogger(__name__)
 COMMANDS = ("pause", "resume", "flatten_all")
+SESSION_BUSY_TIMEOUT = 0.25  # seconds: a tick never waits long on the side channel
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS commands (
@@ -34,10 +41,10 @@ class Command:
 
 
 class Inbox:
-    def __init__(self, journal_path: str | Path) -> None:
+    def __init__(self, journal_path: str | Path, *, busy_timeout: float = 5.0) -> None:
         path = Path(f"{journal_path}.control.db")
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(str(path))
+        self._db = sqlite3.connect(str(path), timeout=busy_timeout)
         self._db.executescript(_SCHEMA)
 
     def __enter__(self) -> Inbox:
@@ -84,6 +91,22 @@ def apply_command(engine: Engine, command: str, now: datetime) -> str:
     raise ValueError(f"unknown command {command!r}")
 
 
-def drain(inbox: Inbox, engine: Engine, now: datetime) -> None:
-    for item in inbox.pending():
-        inbox.complete(item.id, apply_command(engine, item.command, now), now)
+class SessionControl:
+    """The running session's end of the inbox."""
+
+    def __init__(self, inbox: Inbox, engine: Engine) -> None:
+        self._inbox = inbox
+        self._engine = engine
+        self._unacknowledged: dict[int, str] = {}  # command id -> result, applied but not yet written back
+
+    def drain(self, now: datetime) -> None:
+        """Apply every pending command not applied yet, then acknowledge it. A busy or
+        failing inbox is logged and retried next tick; it never stops the trading loop."""
+        try:
+            for item in self._inbox.pending():
+                if item.id not in self._unacknowledged:
+                    self._unacknowledged[item.id] = apply_command(self._engine, item.command, now)
+                self._inbox.complete(item.id, self._unacknowledged[item.id], now)
+                del self._unacknowledged[item.id]
+        except sqlite3.OperationalError as exc:
+            log.warning("operator inbox unavailable (%s): retrying next tick; trading continues", exc)

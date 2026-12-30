@@ -13,7 +13,7 @@ from typing import Protocol
 
 from daytrader.brokers.paper import PaperBroker
 from daytrader.config import Settings
-from daytrader.control import Inbox, drain
+from daytrader.control import Inbox, SessionControl
 from daytrader.engine import Engine
 from daytrader.journal import MEMORY, Journal
 from daytrader.metrics import Report, summarize
@@ -92,9 +92,11 @@ async def run_live(
     the EOD exit on time even if the feed is silent. Fills are simulated from bar data only;
     a symbol with no bar gets no fill. A bar for a minute the clock already closed, from a
     symbol exposed that minute, makes the run INCOMPLETE. Operator commands in ``inbox`` are
-    applied each tick before that tick's bars.
+    applied each tick before that tick's bars, as of the tick's clock time; a busy inbox
+    delays them, never the bars.
     """
     queue: asyncio.Queue = asyncio.Queue()
+    control = SessionControl(inbox, engine) if inbox is not None else None
 
     async def pump() -> None:
         try:
@@ -113,8 +115,8 @@ async def run_live(
                 batch = []
             while not queue.empty():  # everything already received goes in BEFORE the clock closes minutes
                 batch.append(queue.get_nowait())
-            if inbox is not None:
-                drain(inbox, engine, clock())
+            if control is not None:
+                control.drain(clock())
             for item in batch:
                 if item is _END:
                     done = True

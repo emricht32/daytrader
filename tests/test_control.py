@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from daytrader.config import Settings
-from daytrader.control import Inbox, apply_command, drain
+from daytrader.control import Inbox, SessionControl, apply_command
 from daytrader.journal import Journal, in_use
 from daytrader.mcp_server import read_pnl, read_status, send_command
 from daytrader.runner import build_engine, run_live
@@ -182,8 +182,10 @@ def test_a_running_session_applies_the_command_and_the_sender_sees_the_result(tm
     with Journal(path) as journal, Inbox(path) as session_inbox:
         engine = holding(journal)
 
+        control = SessionControl(session_inbox, engine)
+
         def session_tick(_seconds):  # stands in for run_live's next tick
-            drain(session_inbox, engine, at("10:00"))
+            control.drain(at("10:00"))
 
         reply = send_command(path, "flatten_all", sleep=session_tick)
         assert reply["applied"] is True

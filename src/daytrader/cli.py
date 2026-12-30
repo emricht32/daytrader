@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TextIO
 
 from daytrader.config import Settings, load_dotenv, load_settings
-from daytrader.control import Inbox
+from daytrader.control import SESSION_BUSY_TIMEOUT, Inbox
 from daytrader.feeds import load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
 from daytrader.market import ET
@@ -91,7 +91,7 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
 
     feed = BarStream(Credentials.from_env(), _symbols(args.symbols), feed=args.feed)
     journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
-    with Journal(journal_path, mode="paper") as journal, Inbox(journal_path) as inbox:
+    with Journal(journal_path, mode="paper") as journal, Inbox(journal_path, busy_timeout=SESSION_BUSY_TIMEOUT) as inbox:
         engine = build_engine(settings, journal, resume=True)
         log.info("paper trading %s; Ctrl-C to stop", args.symbols)
         try:
