@@ -15,7 +15,7 @@ from pathlib import Path
 from daytrader.brokers.paper import PaperConfig
 from daytrader.risk import RiskConfig
 from daytrader.strategies import (
-    STRATEGIES, BigPrintMomentumConfig, OrbConfig, ParticipationMomentumConfig, RvolOrbConfig, SlotMomentumConfig,
+    STRATEGIES, BigPrintMomentumConfig, BurstScalpConfig, OrbConfig, ParticipationMomentumConfig, RvolOrbConfig, SlotMomentumConfig,
     SpyMomentumConfig,
 )
 
@@ -34,6 +34,7 @@ class Settings:
     slot_momentum: SlotMomentumConfig = field(default_factory=SlotMomentumConfig)
     participation_momentum: ParticipationMomentumConfig = field(default_factory=ParticipationMomentumConfig)
     big_print_momentum: BigPrintMomentumConfig = field(default_factory=BigPrintMomentumConfig)
+    burst_scalp: BurstScalpConfig = field(default_factory=BurstScalpConfig)
 
     def __post_init__(self) -> None:
         if self.strategy not in STRATEGIES:

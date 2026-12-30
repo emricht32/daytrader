@@ -7,8 +7,14 @@ DIFFERENCE. Both arms trade the same days from the same starting cash after the 
 each day's net return is that day's closed P&L over the arm's equity at the day's start
 (every day ends flat). The per-day differences give a mean, a t-statistic and a 95%
 interval (normal approximation) treating days as independent, and a second interval from
-5-day blocks, which allows for differences that persist for a week. RULE BEATS BENCHMARK
-needs both above zero.
+5-day blocks, which allows for differences that persist for a week.
+
+Exposure: a rule that trades rarely "beats" a benchmark that loses its costs every day just
+by sitting in cash (on a random walk, 2 trades beat 1,938). So a third interval compares
+the rule with the benchmark SCALED to the rule's exposure: each benchmark day's return
+times (rule turnover / benchmark turnover), averaged over the run. That's a linear
+approximation, costs scaled with the rest. RULE BEATS BENCHMARK needs all three intervals
+above zero and at least ``MIN_TRADES`` rule trades.
 
 The comparison is intraday: a trade held across sessions (a missed EOD exit) has no
 marked equity at the close it skipped, so its P&L would land on the wrong day. Either arm
@@ -26,6 +32,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from daytrader.market import trading_day
+from daytrader.metrics import MIN_TRADES
 from daytrader.models import Trade
 
 MIN_DAYS = 20
@@ -56,6 +63,10 @@ class Paired:
     block_low_bps: float  # 95% interval from 5-day block means
     block_high_bps: float
     blocks: int
+    exposure_scale: float  # rule turnover / benchmark turnover: the benchmark's weight in the matched diff
+    matched_mean_bps: float  # rule minus the exposure-scaled benchmark
+    matched_low_bps: float
+    matched_high_bps: float
     incomplete: bool = False  # an arm had unresolved positions or late held bars
 
     @property
@@ -97,11 +108,16 @@ def compare(
     mean, stdev, t_stat, low, high = _interval(diffs)
     blocks = [statistics.fmean(diffs[i : i + BLOCK_DAYS]) for i in range(0, len(diffs) - BLOCK_DAYS + 1, BLOCK_DAYS)]
     _, _, _, block_low, block_high = _interval(blocks) if blocks else (0.0, 0.0, 0.0, -math.inf, math.inf)
+    bench_exposure = statistics.fmean(bench_turnover)
+    scale = statistics.fmean(rule_turnover) / bench_exposure if bench_exposure > 0 else 0.0
+    matched = [(r - scale * b) * 10_000 for r, b in zip(rule_returns, bench_returns, strict=True)]
+    matched_mean, _, _, matched_low, matched_high = _interval(matched)
     return Paired(
         len(days),
         _arm(rule, days, rule_returns, rule_turnover, halts[0]),
         _arm(benchmark, days, bench_returns, bench_turnover, halts[1]),
-        mean, stdev, t_stat, low, high, block_low, block_high, len(blocks), incomplete,
+        mean, stdev, t_stat, low, high, block_low, block_high, len(blocks),
+        scale, matched_mean, matched_low, matched_high, incomplete,
     )
 
 
@@ -116,10 +132,12 @@ def paired_verdict(p: Paired, control: str = "benchmark") -> str:
         )
     if p.days < MIN_DAYS:
         return f"NOT ENOUGH DATA: {p.days} matched days, need {MIN_DAYS}+."
-    if p.low_bps > 0 and p.block_low_bps > 0:
-        return f"RULE BEATS {control.upper()}: both 95% intervals (daily and 5-day blocks) are above zero."
-    if p.high_bps < 0 and p.block_high_bps < 0:
-        return f"RULE TRAILS {control.upper()}: both 95% intervals (daily and 5-day blocks) are below zero."
+    if p.low_bps > 0 and p.block_low_bps > 0 and p.matched_low_bps > 0:
+        if p.rule.trades < MIN_TRADES:  # cash alone can beat a benchmark that pays costs every day
+            return f"NOT ENOUGH DATA: the rule made {p.rule.trades} trades, need {MIN_TRADES}+ before it can beat its {control}."
+        return f"RULE BEATS {control.upper()}: all three 95% intervals (daily, 5-day blocks, exposure-matched) are above zero."
+    if p.high_bps < 0 and p.block_high_bps < 0 and p.matched_high_bps < 0:
+        return f"RULE TRAILS {control.upper()}: all three 95% intervals are below zero."
     return f"NO EVIDENCE the rule beats its {control}: a 95% interval of the difference includes zero."
 
 
@@ -138,6 +156,8 @@ def format_paired(p: Paired, control: str = "Benchmark") -> str:
         f"Daily diff      {p.mean_bps:+.2f} bps (sd {p.stdev_bps:.2f}, t {p.t_stat:+.2f}, "
         f"95% [{p.low_bps:+.2f}, {p.high_bps:+.2f}], days treated as independent)",
         f"5-day blocks    95% [{p.block_low_bps:+.2f}, {p.block_high_bps:+.2f}] over {p.blocks} blocks",
+        f"Same exposure   {p.matched_mean_bps:+.2f} bps, 95% [{p.matched_low_bps:+.2f}, {p.matched_high_bps:+.2f}]"
+        f" ({control.lower()} scaled x{p.exposure_scale:.2f} to the rule's turnover)",
         f"Paired verdict  {paired_verdict(p, control.lower())}",
     ])
 

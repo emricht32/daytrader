@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (418 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (437 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -37,6 +37,7 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
 | Strategy A `participation_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +32.89% vs -9.91%, daily diff +7.43 bps [-2.85, +17.71]. Trade count carries it; VWAP adds nothing. Count-only (+41.01%) is the candidate for one untouched-range test. |
 | Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
+| Strategy D `burst_scalp` | Implemented, tested (README section D). **Never run on real data.** Runs on any store (no trade counts needed): `--config configs/burst_scalp.toml backtest data/stocks100.db --paired`. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
@@ -174,6 +175,15 @@ for either arm and counted, latest fill the 10:30 bar), with its acceptance test
 
 Still open: the S2 price basis (nominal floor on adjusted data, owner's call) and a
 point-in-time universe. C's spec now treats zero total SPY volume as missing VWAP.
+
+### 2.4 Paired verdict: exposure check (found building D)
+
+On a random walk the scalp made 2 trades, its benchmark 1,938 (-14.32%, all costs), and the
+paired verdict said RULE BEATS BENCHMARK: the rule won by sitting in cash. `paired` now
+adds a third interval, rule minus the benchmark scaled to the rule's turnover, and RULE
+BEATS needs all three above zero plus 100+ rule trades. Re-reading A with this in mind: its
++7.43 bps/day was already NO EVIDENCE; at the rule's ~24% exposure much of it is cash.
+Tests: `test_cash_cannot_beat_a_costly_benchmark`.
 
 ## 3. What the engine gives a strategy
 

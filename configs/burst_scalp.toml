@@ -1,0 +1,19 @@
+# Scalp: volume-burst continuation (research evaluation; paper only).
+# Rule:       liquid names, 09:45-11:30; a 1-min bar up >= 0.1% on >= 3x the volume of its
+#             previous 15 minutes, closing above session VWAP, stop (its low) >= 0.15%
+#             below the close; long 25% of equity, take-profit 1R, out after 5 minutes.
+# Benchmark:  --paired (burst_filter=false: the same bars without the volume condition)
+# Data:       any store or CSV (trade counts not needed); the symbols you fetch ARE the
+#             universe (survivorship); needs 20 sessions of history before the first trade.
+# Costs:      ~4 bps of slippage per round trip against a ~15-30 bps stop: the rule needs a
+#             win rate well above 50% at 1R just to break even.
+
+[risk]
+entry_ttl_minutes = 1      # next bar or nothing: fill at its open (or at the limit inside it), else expire
+enforce_pdt = false        # measure the rule; a < $25k account gets 3 day trades per 5 days
+max_open_positions = 4
+max_trades_per_day = 20
+max_position_pct = 25.0    # 4 slots of 25%: never more than 100% of equity (no buying-power check)
+
+[strategy]
+name = "burst_scalp"

@@ -194,8 +194,11 @@ adaptation (minute bars, these costs, this fill model) works.
 after the same costs, and reports each arm's return, trades, days invested and turnover,
 plus the mean daily net-return difference with its t-statistic and two 95% intervals: one
 treating days as independent, one from 5-day blocks (a difference that persists for a week
-isn't five independent observations). Its verdict is RULE BEATS BENCHMARK only if both
-intervals are above zero (20+ matched days, complete data). A trade held across sessions
+isn't five independent observations). A third interval compares the rule with the
+benchmark **scaled to the rule's exposure** (its turnover ÷ the benchmark's): a rule that
+rarely trades otherwise "beats" a benchmark that loses its costs every day just by sitting
+in cash. Its verdict is RULE BEATS BENCHMARK only if all three intervals are above zero,
+with 100+ rule trades, 20+ matched days and complete data. A trade held across sessions
 (a missed EOD exit) in either arm makes it INCOMPLETE: its P&L can't be dated in an
 intraday comparison. `backtest --against strategy.NAME.KEY=V` (repeatable) pairs the rule
 with that variant instead of the benchmark, e.g. one ablation against another. A plain verdict is labelled **GO (absolute)**: on a market where
@@ -428,6 +431,41 @@ in the gate's value, never in data coverage.
 **Before any verdict,** a matched-basket acceptance test: on a gate-on day the rule's
 picks equal the benchmark's; on a gate-off day the rule holds nothing and the benchmark
 holds that basket; on a missing-SPY day both hold nothing and the day is counted.
+
+### D. Scalp: volume-burst continuation (`burst_scalp`)
+
+Idea: a one-minute up move on several times the stock's recent volume, above its session
+VWAP, carries on for a few minutes. Buy it, get out fast. Each minute from the 09:45 bar to
+the bar ending 11:30:
+
+1. **Universe:** S2's filter (prior close ≥ $5, 20-session median dollar volume ≥ $25M);
+   `ignored_symbols` (SPY) and excluded symbols never traded.
+2. **Signal bar:** up ≥ 0.1% on its own open, close above the session VWAP so far, low
+   ≥ 0.15% below the close (the stop must be bigger than the costs), and **volume ≥ 3× the
+   average of the symbol's 15 bars just before it** today (all 15 present).
+3. The minute's signals are ranked by bar return; a symbol can't signal again for 10
+   minutes. The risk limits (4 open, 20 trades a day) decide how many fill.
+4. **Long 25% of equity**, entry next bar or nothing. Stop at the signal bar's low,
+   take-profit 1R from the actual fill, and a **time stop: out at the open 5 minutes after
+   entry**. Whatever comes first.
+
+**Benchmark:** `burst_filter=false`, the same bars without the volume condition.
+
+```sh
+C=configs/burst_scalp.toml
+uv run daytrader --config $C backtest data/stocks100.db --paired      # any store: no trade counts needed
+```
+
+* **Costs dominate.** About 4 bps of slippage per round trip against a 15–30 bps stop. At
+  1R, break-even needs roughly a 57–63% win rate before any edge.
+* **Minute bars are a crude scalping tool.** No spread, queue or intrabar path: entries
+  fill at the next bar's open (or the limit inside it), never on the signal bar, and a
+  bar that touches both stop and target counts as the stop.
+* On a 120-day, 5-symbol random walk (`synthetic_bars([AAPL,MSFT,NVDA,AMD,META], 120,
+  seed=1)` saved as a CSV) the rule makes **2 trades** (synthetic volume barely spikes)
+  and the benchmark 1,938 (−14.32%, all costs). Paired: NO EVIDENCE, as it should be. At
+  `min_relative_volume=1.5` the rule makes 1,029 trades, −5.61%, still NO EVIDENCE at
+  equal exposure. It's the run that showed the paired verdict needed the exposure check.
 
 See the [six-strategy review](HANDOFF_STRATEGIES_REVIEW.md) for reported results, replayed
 counterexamples and the checks needed before comparing these strategies on unseen dates.

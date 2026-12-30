@@ -17,6 +17,7 @@ from typing import Any
 
 from daytrader.strategies.base import PerSymbol, Strategy
 from daytrader.strategies.big_print_momentum import BigPrintMomentum, BigPrintMomentumConfig
+from daytrader.strategies.burst_scalp import BurstScalp, BurstScalpConfig
 from daytrader.strategies.orb import OpeningRangeBreakout, OrbConfig
 from daytrader.strategies.participation_momentum import ParticipationMomentum, ParticipationMomentumConfig
 from daytrader.strategies.rvol_orb import RvolOrb, RvolOrbConfig
@@ -47,10 +48,11 @@ STRATEGIES: dict[str, StrategySpec] = {
         ParticipationMomentumConfig, ParticipationMomentum, ("participation_filter", False)
     ),
     "big_print_momentum": StrategySpec(BigPrintMomentumConfig, BigPrintMomentum, ("size_filter", False)),
+    "burst_scalp": StrategySpec(BurstScalpConfig, BurstScalp, ("burst_filter", False)),
 }
 
 __all__ = [
-    "STRATEGIES", "BigPrintMomentum", "BigPrintMomentumConfig", "OpeningRangeBreakout", "OrbConfig",
+    "STRATEGIES", "BigPrintMomentum", "BigPrintMomentumConfig", "BurstScalp", "BurstScalpConfig", "OpeningRangeBreakout", "OrbConfig",
     "ParticipationMomentum", "ParticipationMomentumConfig",
     "PerSymbol", "RvolOrb", "RvolOrbConfig", "SlotMomentum", "SlotMomentumConfig", "SpyLastHalfHour",
     "SpyMomentumConfig", "Strategy", "StrategySpec", "benchmark_switch",

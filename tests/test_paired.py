@@ -47,9 +47,12 @@ def test_identical_arms_are_no_evidence_even_when_both_are_an_absolute_go():
 
 def test_verdict_needs_enough_days_and_complete_data():
     days = MONTH
-    better = compare([trade(day, 10) for day in days], [], days, 10_000)
+    better = compare([trade(day, 2) for day in days for _ in range(5)], [], days, 10_000)  # 100 trades
     assert better.low_bps > 0 and paired_verdict(better).startswith("RULE BEATS BENCHMARK")
-    assert paired_verdict(compare([], [trade(day, 10) for day in days], days, 10_000)).startswith("RULE TRAILS")
+    worse = compare([trade(day, -2) for day in days for _ in range(5)], [], days, 10_000)
+    assert paired_verdict(worse).startswith("RULE TRAILS")
+    # a rule that never trades doesn't trail a winning benchmark at ITS exposure (none)
+    assert paired_verdict(compare([], [trade(day, 10) for day in days], days, 10_000)).startswith("NO EVIDENCE")
     assert paired_verdict(compare([trade(D1, 10)], [], [D1], 10_000)).startswith("NOT ENOUGH DATA")
     assert paired_verdict(compare([], [], days, 10_000, incomplete=True)).startswith("INCOMPLETE")
     assert "Daily diff      +9.9" in format_paired(better)  # $10 a day on a growing account: just under 10 bps
@@ -82,7 +85,7 @@ def test_walk_forward_runs_the_benchmark_on_the_same_test_days_from_the_same_cas
     from test_slot_momentum import CONFIG, RETURNS, history, trading_days
 
     settings = load_settings(CONFIG)
-    days = trading_days(date(2026, 1, 2), date(2026, 3, 31))
+    days = trading_days(date(2026, 1, 2), date(2026, 6, 30))
     bars = sorted(history(RETURNS, days=days), key=lambda b: (b.ts, b.symbol))
     result = walk_forward(
         settings, bars, [settings.active_config], train_days=10, test_days=10, min_train_trades=0,
@@ -122,7 +125,7 @@ def test_cli_paired_backtest_prints_both_arms_and_the_paired_verdict(tmp_path, c
     from daytrader.feeds import save_csv
 
     csv = tmp_path / "bars.csv"
-    days = trading_days(date(2026, 1, 2), date(2026, 3, 31))
+    days = trading_days(date(2026, 1, 2), date(2026, 6, 30))
     save_csv(sorted(history(RETURNS, days=days), key=lambda b: (b.ts, b.symbol)), csv)
     main(["--config", str(CONFIG), "backtest", str(csv), "--paired"])
     out = capsys.readouterr().out
@@ -159,6 +162,19 @@ def test_a_trade_held_across_sessions_makes_the_comparison_incomplete():
     assert turnover[0] == pytest.approx(1.0) and turnover[1] == 0  # dated on the entry day
 
 
+def test_cash_cannot_beat_a_costly_benchmark():
+    """A random walk: the burst scalp made 2 trades and its benchmark 1,938, losing to costs.
+    The rule 'won' by sitting in cash. Scaled to the rule's exposure, the benchmark's loss
+    nearly vanishes; and fewer than 100 rule trades can't win anyway."""
+    costly = [trade(day, -20) for day in MONTH for _ in range(5)]
+    idle = compare([trade(D1, -1)], costly, MONTH, 10_000)
+    assert idle.mean_bps > 100  # the plain daily difference: the rule "wins" by ~1% a day
+    assert idle.exposure_scale < 0.01 and idle.matched_mean_bps < 1  # at the rule's exposure: <1 bp
+    assert paired_verdict(idle).startswith("NOT ENOUGH DATA: the rule made 1 trades")
+    few = compare([trade(day, 5) for day in MONTH], costly, MONTH, 10_000)  # 20 winning trades
+    assert few.matched_low_bps > 0 and paired_verdict(few).startswith("NOT ENOUGH DATA: the rule made 20 trades")
+
+
 def test_persistent_weekly_differences_widen_the_blocked_interval():
     """Recheck: four weeks of +10, +10, +10, -5 bps, each repeated on 5 days. Treated as 20
     independent days the interval excludes zero; as 4 blocks it doesn't."""
@@ -169,8 +185,8 @@ def test_persistent_weekly_differences_widen_the_blocked_interval():
     assert (low, high) == pytest.approx((3.33, 9.17), abs=0.01)
     _, _, _, low, high = _interval(weekly)
     assert (low, high) == pytest.approx((-1.10, 13.60), abs=0.01)
-    pnl = {day: 10 if n < 15 else -5 for n, day in enumerate(MONTH)}  # same shape, in dollars on $10k
-    p = compare([trade(day, pnl[day]) for day in MONTH], [], MONTH, 10_000)
+    pnl = {day: 2 if n < 15 else -1 for n, day in enumerate(MONTH)}  # same shape: 5 trades a day on $10k
+    p = compare([trade(day, pnl[day]) for day in MONTH for _ in range(5)], [], MONTH, 10_000)
     assert p.low_bps > 0 and p.blocks == 4 and p.block_low_bps < 0
     assert paired_verdict(p).startswith("NO EVIDENCE")
 
@@ -182,12 +198,15 @@ def test_cli_against_compares_two_variants_directly(tmp_path, capsys):
     from daytrader.feeds import save_csv
 
     csv = tmp_path / "bars.csv"
-    days = trading_days(date(2026, 1, 2), date(2026, 3, 31))
+    days = trading_days(date(2026, 1, 2), date(2026, 6, 30))
     save_csv(sorted(history(RETURNS, days=days), key=lambda b: (b.ts, b.symbol)), csv)
     main(["--config", str(CONFIG), "backtest", str(csv), "--against", "strategy.slot_momentum.top_n=1"])
     out = capsys.readouterr().out
     assert "CONTROL (top_n=1)" in out and "PAIRED vs CONTROL" in out
     assert "the rule beats its benchmark" not in out  # the owner's run: --against output said "benchmark"
-    assert "Paired verdict  RULE BEATS CONTROL" in out  # AAA and BBB beat AAA alone every day
+    # AAA+BBB make more per day than AAA alone, but AAA alone at the same exposure makes more:
+    # the daily interval is above zero, the exposure-matched one below
+    assert "Paired verdict  NO EVIDENCE the rule beats its control" in out
+    assert "Same exposure   -" in out and "(control scaled x2.00" in out
     with pytest.raises(SystemExit, match="only strategy.slot_momentum."):
         main(["--config", str(CONFIG), "backtest", str(csv), "--against", "risk.max_open_positions=1"])
