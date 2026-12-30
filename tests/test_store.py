@@ -1,12 +1,14 @@
 """The on-disk bar store: streamed reads, day ranges, resumable per-symbol fetch."""
 
+import sqlite3
+from dataclasses import replace
 from datetime import date
 
 import pytest
 
 from daytrader.cli import main
 from daytrader.config import Settings
-from daytrader.feeds import BarStore, alpaca, save_csv, synthetic_bars
+from daytrader.feeds import BarStore, alpaca, load_csv, save_csv, synthetic_bars
 from daytrader.journal import Journal
 from daytrader.market import ET, trading_day
 from daytrader.strategies.orb import OrbConfig
@@ -123,6 +125,61 @@ def test_missing_and_foreign_files_are_errors_not_empty_stores(tmp_path):
         BarStore.open(journal)
     with pytest.raises(ValueError, match="not a bar store"):
         BarStore.create(journal, **META)
+
+
+def test_trade_count_and_vwap_survive_the_store_and_the_csv(tmp_path):
+    bars = [
+        make_bar("09:30", 100, 101, 99, 100, symbol="AAA"),  # no trades / vwap: stays None
+        replace(make_bar("09:31", 100, 101, 99, 100, symbol="AAA"), trades=42, vwap=100.25),
+    ]
+    with stored(tmp_path / "bars.db", bars) as store:
+        assert list(store.bars()) == bars
+    save_csv(bars, tmp_path / "bars.csv")
+    assert load_csv(tmp_path / "bars.csv") == bars
+
+
+def test_a_csv_without_the_new_columns_still_loads(tmp_path):
+    path = tmp_path / "old.csv"
+    path.write_text("timestamp,symbol,open,high,low,close,volume\n2026-01-05T09:30:00,AAA,100,101,99,100,500\n")
+    (bar,) = load_csv(path)
+    assert (bar.volume, bar.trades, bar.vwap) == (500, None, None)
+
+
+def format_1_store(path):
+    """The store as a6c1937 wrote it: no trades or vwap columns."""
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE bars (symbol TEXT NOT NULL, ts INTEGER NOT NULL, open REAL NOT NULL, high REAL NOT NULL,"
+        " low REAL NOT NULL, close REAL NOT NULL, volume REAL NOT NULL, PRIMARY KEY (symbol, ts)) WITHOUT ROWID;"
+        "CREATE TABLE symbols (symbol TEXT PRIMARY KEY, bars INTEGER NOT NULL);"
+        "CREATE TABLE days (day TEXT PRIMARY KEY) WITHOUT ROWID;"
+    )
+    bar = make_bar("09:30", 100, 101, 99, 100.5, symbol="AAA")
+    meta = {"format": "1", "feed": "sip", "adjustment": "split", "start": "2026-01-05", "end": "2026-01-09"}
+    with db:
+        db.executemany("INSERT INTO meta VALUES (?, ?)", meta.items())
+        db.execute("INSERT INTO bars VALUES ('AAA', ?, 100, 101, 99, 100.5, 1000)", (int(bar.ts.timestamp()),))
+        db.execute("INSERT INTO symbols VALUES ('AAA', 1)")
+        db.execute("INSERT INTO days VALUES ('2026-01-05')")
+    db.close()
+    return bar
+
+
+def test_a_format_1_store_still_reads_but_cant_be_added_to(tmp_path):
+    path = tmp_path / "old.db"
+    expected = format_1_store(path)
+    with BarStore.open(path) as store:
+        (bar,) = store.bars()
+    assert bar == expected and (bar.trades, bar.vwap) == (None, None)
+    with pytest.raises(ValueError, match="format 1 \\(asked 2\\)"):
+        BarStore.create(path, **META)
+
+
+@pytest.mark.parametrize("bad", [{"trades": -1}, {"trades": True}, {"trades": 1.0}, {"vwap": 0.0}, {"vwap": float("nan")}])
+def test_bars_reject_a_bad_trade_count_or_vwap(bad):
+    with pytest.raises(ValueError, match="trades|vwap"):
+        replace(make_bar("09:30", 100, 101, 99, 100), **bad)
 
 
 # -- fetch -----------------------------------------------------------------------------

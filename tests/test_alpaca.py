@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from websockets.exceptions import ConnectionClosedError
 
-from daytrader.feeds.alpaca import AlpacaError, BarStream, Credentials, fetch_bars, parse_stream_message
+from daytrader.feeds.alpaca import AlpacaError, BarStream, Credentials, fetch_bars, parse_bar, parse_stream_message
 from daytrader.market import ET
 
 CREDS = Credentials("key-id", "secret")
@@ -60,6 +60,19 @@ def test_fetch_pages_filters_to_regular_session_and_sorts():
     assert first_query["start"] == ["2026-01-05T05:00:00Z"] and first_query["feed"] == ["sip"]
     assert headers["APCA-API-KEY-ID"] == "key-id"
     assert calls[1][0]["page_token"] == ["p2"]
+
+
+def test_trade_count_and_vwap_are_kept_when_alpaca_sends_them():
+    bar = parse_bar("AAPL", raw_bar("2026-01-05T14:30:00Z") | {"n": 57, "vw": 100.42})
+    assert (bar.trades, bar.vwap) == (57, 100.42)
+    bare = parse_bar("AAPL", raw_bar("2026-01-05T14:30:00Z"))
+    assert (bare.trades, bare.vwap) == (None, None)  # absent: unknown, never a made-up 0
+
+
+@pytest.mark.parametrize("bad", [{"n": 1.5}, {"n": "57"}, {"n": -1}, {"vw": 0}, {"vw": "x"}])
+def test_a_malformed_trade_count_or_vwap_rejects_the_bar(bad):
+    with pytest.raises(ValueError):
+        parse_bar("AAPL", raw_bar("2026-01-05T14:30:00Z") | bad)
 
 
 # -- WebSocket stream -----------------------------------------------------

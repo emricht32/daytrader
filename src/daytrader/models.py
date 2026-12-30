@@ -27,7 +27,12 @@ class Side(Enum):
 class Bar:
     """One 1-minute OHLCV bar. ``ts`` is the bar's *start* time: tz-aware and on the minute
     grid. Invalid bars are rejected here, at ingestion, so a NaN can never reach equity or
-    the loss check, and a 09:45:01 "bar" can't fill an order before 09:45's close is known."""
+    the loss check, and a 09:45:01 "bar" can't fill an order before 09:45's close is known.
+
+    ``trades`` (number of trade prints, Alpaca ``n``) and ``vwap`` (volume-weighted average
+    price, Alpaca ``vw``) are None when the source doesn't provide them (an older CSV or
+    store). Trades are prints, not orders: one order can fill as many prints. Like volume,
+    they depend on the feed (SIP vs IEX)."""
 
     symbol: str
     ts: datetime
@@ -36,16 +41,24 @@ class Bar:
     low: float
     close: float
     volume: float = 0.0
+    trades: int | None = None
+    vwap: float | None = None
 
     def __post_init__(self) -> None:
+        where = f"bad bar {self.symbol} {self.ts.isoformat()}"
         if self.ts.tzinfo is None or self.ts.second or self.ts.microsecond:
-            raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: not a tz-aware whole minute")
+            raise ValueError(f"{where}: not a tz-aware whole minute")
         prices = (self.open, self.high, self.low, self.close)
         consistent = self.low <= min(self.open, self.close) and self.high >= max(self.open, self.close)
         if not (all(math.isfinite(p) and p > 0 for p in prices) and consistent):
-            raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: OHLC {prices}")
+            raise ValueError(f"{where}: OHLC {prices}")
         if not (math.isfinite(self.volume) and self.volume >= 0):
-            raise ValueError(f"bad bar {self.symbol} {self.ts.isoformat()}: volume {self.volume!r}")
+            raise ValueError(f"{where}: volume {self.volume!r}")
+        if self.trades is not None and not (type(self.trades) is int and self.trades >= 0):
+            raise ValueError(f"{where}: trades {self.trades!r}")
+        number = isinstance(self.vwap, float | int) and not isinstance(self.vwap, bool)
+        if self.vwap is not None and not (number and math.isfinite(self.vwap) and self.vwap > 0):
+            raise ValueError(f"{where}: vwap {self.vwap!r}")
 
     @property
     def end(self) -> datetime:

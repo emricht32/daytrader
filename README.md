@@ -111,9 +111,13 @@ uv run daytrader --config config.toml --journal data/backtest.db backtest data/b
 CSV format (bar start times, naive = US/Eastern):
 
 ```
-timestamp,symbol,open,high,low,close,volume
-2026-01-05T09:30:00,AAPL,190.10,190.40,189.95,190.30,120000
+timestamp,symbol,open,high,low,close,volume,trades,vwap
+2026-01-05T09:30:00,AAPL,190.10,190.40,189.95,190.30,120000,1843,190.21
 ```
+
+`trades` (number of trade prints in the bar) and `vwap` (the bar's volume-weighted price)
+are optional; leave them out or blank if you don't have them. `fetch` fills both from
+Alpaca. Trades are prints, not orders.
 
 ### Many symbols: the `.db` bar store
 
@@ -137,6 +141,9 @@ uv run daytrader walkforward data/stocks.db --grid range_minutes=5,15,30
   compare). Use a new file for a different range.
 * `.db`, `.sqlite` or `.sqlite3` means a store; anything else is CSV. A journal file isn't
   a store and is refused.
+* **Format 2 stores trade count and VWAP.** A store fetched before that (format 1) still
+  reads, with neither field, but can't be added to. Strategies that need them require a
+  refetch into a new file.
 
 ## Tuning without fooling yourself: `walkforward`
 
@@ -356,11 +363,10 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
    That run predated the validation-review fixes. **Re-run on the fixed engine
    (`run_research.sh`): still NO-GO**: 5 symbols PF 0.91 (212 trades), 100 symbols PF
    0.83 (235). Both are capped by the PDT guard. Research strategies 1 (PF 0.52, no
-   better than its benchmark) and 2 (PF 1.11 vs 1.00) are NO-GO too. 3 is built, not yet
-   run on real data. 4 and 5 are paused; three simpler momentum strategies (A, B, C) are
-   next. The
-   `.db` bar store held a 100-symbol walk-forward at 43 MB peak. Results, state, specs
-   and data blockers: `HANDOFF_STRATEGIES.md`.
+   better than its benchmark), 2 (PF 1.11 vs 1.00) and 3 (PF 0.79 vs 0.75; costs are
+   the whole loss) are NO-GO too. 4 and 5 are paused; three simpler momentum strategies
+   (A, B, C) are next. The `.db` bar store held a 100-symbol walk-forward at 43 MB peak.
+   Results, state, specs and data blockers: `HANDOFF_STRATEGIES.md`.
 4. (done) MCP server: `status`, `pnl`, `pause`, `resume`, `flatten_all` (`daytrader mcp`)
 5. `WebullBroker` adapter, then tiny-size live trading with every kill switch on
 6. Optional: once-a-day LLM journal review (a few thousand tokens per day)

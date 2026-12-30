@@ -63,7 +63,8 @@ class Credentials:
 
 def parse_bar(symbol: object, raw: object) -> Bar:
     """Alpaca bar JSON (same shape for REST and stream). ``t`` is the bar start, with an
-    explicit UTC offset. Any malformed record (not an object, missing or null field, bad or
+    explicit UTC offset. ``n`` (trade count) and ``vw`` (VWAP) are kept when present (None
+    when absent). Any malformed record (not an object, missing or null field, bad or
     overflowing number, offset-free time, bad bar) raises ValueError."""
     if not isinstance(symbol, str) or not symbol:
         raise ValueError(f"malformed bar: symbol {symbol!r}")
@@ -73,11 +74,15 @@ def parse_bar(symbol: object, raw: object) -> Bar:
         ts = datetime.fromisoformat(raw["t"])
         prices = (float(raw["o"]), float(raw["h"]), float(raw["l"]), float(raw["c"]))
         volume = float(raw.get("v", 0))
+        vwap = float(raw["vw"]) if raw.get("vw") is not None else None
     except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError(f"malformed bar {symbol}: missing, null or overflowing field {exc}") from None
     if ts.tzinfo is None:  # never guess with the host's timezone
         raise ValueError(f"malformed bar {symbol}: timestamp {raw['t']!r} has no UTC offset")
-    return Bar(symbol, ts.astimezone(ET), *prices, volume)
+    trades = raw.get("n")
+    if trades is not None and type(trades) is not int:  # a JSON integer; never truncate 1.5 or accept "3"
+        raise ValueError(f"malformed bar {symbol}: trade count {trades!r} is not an integer")
+    return Bar(symbol, ts.astimezone(ET), *prices, volume, trades, vwap)
 
 
 def _raise_if_error(item: Mapping) -> None:

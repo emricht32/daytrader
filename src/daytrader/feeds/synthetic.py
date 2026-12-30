@@ -38,7 +38,9 @@ def synthetic_bars(
                 close = open_ * (1 + rng.gauss(0, minute_vol))
                 high = max(open_, close) * (1 + abs(rng.gauss(0, minute_vol / 2)))
                 low = min(open_, close) * (1 - abs(rng.gauss(0, minute_vol / 2)))
-                yield Bar(symbol, ts, open_, high, low, close, rng.randint(1_000, 50_000))
+                volume = rng.randint(1_000, 50_000)
+                # trades and VWAP come from values already drawn, so every seed's prices stay the same
+                yield Bar(symbol, ts, open_, high, low, close, volume, volume // 100 + 1, (high + low + close) / 3)
                 prices[symbol] = close
 
 

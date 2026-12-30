@@ -30,7 +30,7 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Plain ORB (`orb`, the original) | **NO-GO**, re-run on the fixed engine (section 2.1): 5 symbols PF 0.91, 100 symbols PF 0.83. Both are PDT-capped (see the note there). |
 | Strategy 1 `spy_momentum` | **NO-GO** (section 2.1). The rule doesn't beat its every-day benchmark. Treat it as dead. |
 | Strategy 2 `rvol_orb` | **NO-GO** (section 2.1), PF 1.11 vs 1.00 for its benchmark on 100 names chosen today. The only run that beat its benchmark. |
-| Strategy 3 `slot_momentum` | Implemented, tested. **Never run on real data.** Section 5. |
+| Strategy 3 `slot_momentum` | **NO-GO** (section 2.1): PF 0.79 vs 0.75 for its benchmark, both about -16.7%. Gross is about zero and costs are the loss. Treat it as dead. |
 | Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
 | Strategies A, B, C | Next, in that order (section 7): trade-count, trade-size and market-regime momentum. |
@@ -55,6 +55,8 @@ The rest use 2025-01-01..2026-12-01 (split-adjusted). "100 symbols" is the fixed
 | ORB walk-forward, 100 symbols, OOS | 235 | 0.83 | -$5.17 | 8.4% | NO-GO |
 | S2 rule, 100 symbols | 761 | 1.11 | +$2.25 | 4.7% | NO-GO |
 | S2 benchmark (`volume_filter=false`) | 4,600 | 1.00 | -$0.02 | 17.7% | NO-GO |
+| S3 rule, 100 symbols + SPY, $1M account | 2,280 | 0.79 | -$73.72 | 19.8% | NO-GO |
+| S3 benchmark (`benchmark=true`) | 41,158 | 0.75 | -$4.04 | 18.9% | NO-GO |
 
 Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
 reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).
@@ -75,6 +77,14 @@ What they say:
   which one that is depends on processing order. To measure the rule itself, re-run with
   `--set risk.enforce_pdt=false`, like the S1 and S2 configs. The rejection counts aren't
   in the walk-forward report, so this isn't confirmed from output.
+- **S3: no edge, and costs explain the whole loss.** The rule returned -16.81% and the
+  benchmark -16.65%. Both were about 100% invested in half-hour holds on roughly 460
+  days: 2,280 / 460 is about 5 names a day for the rule, and about 89 for the benchmark.
+  At about 4 bps of slippage per round trip, that's 460 x 0.04% = about 18% simple
+  (about -17% compounded): the whole loss. Per trade: -$73.72 on positions of about
+  $200k, and -$4.04 on about $10k, both about -4 bps. So the 14:00 ranking adds nothing
+  before costs, the same pattern as S1. **Lesson: half-hour holds need more than 4 bps
+  of gross edge per trade.** That's why A, B and C hold until 15:55.
 - **S2 beats its benchmark but misses the GO bar.** The benchmark's rejections (8,251 for
   max open positions, 3,286 for max trades per day) mean the position limits, not the
   signal, pick its trades.
@@ -291,11 +301,8 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
    all NO-GO.
 2. ~~Measure the store at scale~~ **Done** (section 6): flat memory, ~50 min per
    100-symbol 3x3 walk-forward.
-3. **Run S3** (built, never run on real data): add SPY to `data/stocks100.db`, then run
-   the rule and the benchmark (README section 3). It holds half-hour, equal-dollar
-   positions like S1. Each fill pays 2 bps slippage, so it needs more than ~4 bps per
-   trade before costs just to break even. On a 100-symbol store, "top 100" is every
-   symbol: the monthly universe selects nothing.
+3. ~~Run S3~~ **Done** (section 2.1): NO-GO. Both the rule and its benchmark lose about
+   the cost of trading.
    - Optional, cheap: re-run the ORB walk-forward with `--set risk.enforce_pdt=false` to
      see the rule without the PDT cap.
 4. **New strategies A, B, C, in that order** (agreed 2026-12-29). Each is simple and
@@ -311,11 +318,15 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
    - **C, market-regime trend:** at 10:30, stocks up >= 1% on the day and above their VWAP;
      buy the top 5 by day return only if SPY is above its VWAP. Fixed stop at the stock's
      10:30 VWAP. Benchmark: the same picks without the SPY condition.
-   - **Prerequisite for A and B:** keep Alpaca's per-bar trade count (`n`) and VWAP (`vw`).
-     Today `parse_bar` drops them. They go into `Bar`, the store (new format version) and
-     the CSV, and the data needs a refetch. Trade count is trades, not orders: real order
-     counts need order-book data Alpaca doesn't provide historically. Live paper streams
-     IEX, so its counts are a fraction of the SIP counts in backtests.
+   - **Prerequisite for A and B: done in code, data not refetched yet.** `Bar.trades`
+     (Alpaca `n`) and `Bar.vwap` (Alpaca `vw`) are None when the source lacks them, kept
+     by `parse_bar` (REST and stream), the CSV (optional `trades`, `vwap` columns) and the
+     store (format 2). Format 1 stores still read, with both None, but refuse additions.
+     `data/stocks100.db` is format 1, so A and B need a refetch into a new file (~40 min).
+     Synthetic bars derive them from values already drawn, so every seed's prices (and
+     documented demo numbers) are unchanged. Trade count is trades, not orders: real
+     order counts need order-book data Alpaca doesn't provide historically. Live paper
+     streams IEX, so its counts are a fraction of the SIP counts in backtests.
    - **Judge on untouched data:** 2025-2026 has been seen. Develop there, then judge on a
      fresh 2021-2024 fetch.
 5. **S5 and S4: paused** (owner's decision, 2026-12-29). The specs and blockers in section

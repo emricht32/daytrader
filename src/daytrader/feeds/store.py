@@ -9,6 +9,10 @@ A store is written one symbol at a time, each in its own transaction, so an inte
 ``fetch`` keeps every symbol it finished and a rerun skips them. A store records the feed,
 adjustment and date range it was fetched with; adding to it with different ones is an
 error, because one file mixing price adjustments compares prices that don't compare.
+
+Format 2 adds each bar's trade count and VWAP (NULL when the source had none). A format 1
+store (before those columns) still reads, with both None, but can't be added to: refetch
+into a new file to get them.
 """
 
 from __future__ import annotations
@@ -25,13 +29,15 @@ from daytrader.market import ET, et, trading_day
 from daytrader.models import Bar
 
 STORE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+READABLE_FORMATS = {"1": "NULL, NULL", "2": "trades, vwap"}  # format -> its trades and vwap columns
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bars (
     symbol TEXT NOT NULL, ts INTEGER NOT NULL,  -- bar start, Unix seconds
     open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL, volume REAL NOT NULL,
+    trades INTEGER, vwap REAL,  -- NULL: not provided by the source
     PRIMARY KEY (symbol, ts)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS symbols (symbol TEXT PRIMARY KEY, bars INTEGER NOT NULL);  -- complete symbols only
@@ -74,8 +80,9 @@ class MemoryBars:
 class BarStore:
     """One SQLite file of 1-minute bars. Open with ``create`` (fetch) or ``open`` (read)."""
 
-    def __init__(self, path: Path, db: sqlite3.Connection) -> None:
+    def __init__(self, path: Path, db: sqlite3.Connection, format_version: str = str(FORMAT_VERSION)) -> None:
         self.path = path
+        self.format = format_version
         self._db = db
 
     @classmethod
@@ -102,7 +109,8 @@ class BarStore:
 
     @classmethod
     def open(cls, path: Path) -> BarStore:
-        """Read-only. A missing file is an error, never an empty store."""
+        """Read-only. A missing file is an error, never an empty store. Formats 1 and 2 read;
+        a format 1 store's bars have ``trades`` and ``vwap`` None."""
         if not path.is_file():
             raise FileNotFoundError(f"no bar store at {path}")
         db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
@@ -110,10 +118,10 @@ class BarStore:
             version = db.execute("SELECT value FROM meta WHERE key = 'format'").fetchone()
         except sqlite3.DatabaseError:
             version = None
-        if version is None or version[0] != str(FORMAT_VERSION):
+        if version is None or version[0] not in READABLE_FORMATS:
             db.close()
-            raise ValueError(f"{path} is not a bar store (format {FORMAT_VERSION})")
-        return cls(path, db)
+            raise ValueError(f"{path} is not a bar store (formats {', '.join(READABLE_FORMATS)})")
+        return cls(path, db, version[0])
 
     def __enter__(self) -> BarStore:
         return self
@@ -141,11 +149,13 @@ class BarStore:
         for bar in bars:
             if bar.symbol != symbol:
                 raise ValueError(f"bar for {bar.symbol} passed while storing {symbol}")
-            rows.append((symbol, int(bar.ts.timestamp()), bar.open, bar.high, bar.low, bar.close, bar.volume))
+            rows.append((
+                symbol, int(bar.ts.timestamp()), bar.open, bar.high, bar.low, bar.close, bar.volume, bar.trades, bar.vwap,
+            ))
             days.add(trading_day(bar.ts).isoformat())
         with self._db:  # one transaction: all of the symbol, or none of it
             try:
-                self._db.executemany("INSERT INTO bars VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+                self._db.executemany("INSERT INTO bars VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             except sqlite3.IntegrityError:
                 raise ValueError(f"{symbol}: two bars for the same minute") from None
             self._db.executemany("INSERT OR IGNORE INTO days VALUES (?)", ((day,) for day in days))
@@ -159,13 +169,13 @@ class BarStore:
         lo = int(et(first, time(0)).timestamp()) if first else -(2**62)
         hi = int(et(last + timedelta(days=1), time(0)).timestamp()) if last else 2**62
         query = (
-            "SELECT ts, symbol, open, high, low, close, volume FROM bars"
+            f"SELECT ts, symbol, open, high, low, close, volume, {READABLE_FORMATS[self.format]} FROM bars"
             " WHERE symbol = ? AND ts >= ? AND ts < ? ORDER BY ts"
         )
         cursors = [self._db.execute(query, (symbol, lo, hi)) for symbol in self.symbols()]
         # (ts, symbol) is unique, so the merge never compares prices
-        for ts, symbol, open_, high, low, close, volume in heapq.merge(*cursors):
-            yield Bar(symbol, datetime.fromtimestamp(ts, ET), open_, high, low, close, volume)
+        for ts, symbol, *values in heapq.merge(*cursors):
+            yield Bar(symbol, datetime.fromtimestamp(ts, ET), *values)
 
     def _claim(self, expected: dict[str, str]) -> None:
         stored = self.meta
