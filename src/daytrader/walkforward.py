@@ -6,9 +6,13 @@ each one, every grid point is backtested on the TRAIN days, the best one (highes
 factor with at least ``min_train_trades`` trades) runs once on the TEST days that follow,
 and only those test-day trades count toward the verdict.
 
-Only strategy settings are tuned; risk limits are not a source of edge. Each run starts
-from the configured starting cash (size is a % of equity, so this only shifts dollar
-amounts slightly). Train spans may reuse earlier test days; test spans never overlap.
+Only strategy settings are tuned; risk limits are not a source of edge. Each TRAIN run
+starts from the configured starting cash. The TEST spans are traded as ONE account, in
+order: cash, the PDT and per-day entry history and each day's loss baseline carry from one
+test span into the next, so the out-of-sample record is a path one real account could have
+taken. (Positions don't carry: every day ends flat. A position left unresolved at the end
+of a span is exited at the next span's first bar and still flags the report INCOMPLETE.)
+Train spans may reuse earlier test days; test spans never overlap.
 """
 
 from __future__ import annotations
@@ -19,8 +23,10 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import date
+from functools import partial
 
 from daytrader.config import Settings, override
+from daytrader.journal import Journal
 from daytrader.market import trading_day
 from daytrader.metrics import Report, format_report, summarize, verdict
 from daytrader.models import Bar
@@ -75,27 +81,33 @@ def walk_forward(
     train_days: int,
     test_days: int,
     min_train_trades: int = 20,
-    backtest: Backtest = run_backtest,
+    backtest: Backtest | None = None,
 ) -> WalkForwardResult:
+    """``backtest`` replaces EVERY run, train and test (tests inject fakes). By default,
+    train runs are fresh backtests and test runs continue one shared account."""
     by_day: dict[date, list[Bar]] = defaultdict(list)
     for bar in bars:
         by_day[trading_day(bar.ts)].append(bar)
 
-    def run(orb: OrbConfig, days: tuple[date, ...]) -> BacktestResult:
-        return backtest(replace(settings, orb=orb), [bar for day in days for bar in by_day[day]])
+    with Journal(mode="backtest") as account:
+        train_backtest = backtest or run_backtest
+        test_backtest = backtest or partial(run_backtest, account=account)
 
-    results, test_trades, unresolved, late = [], [], 0, 0
-    for window in windows(sorted(by_day), train_days=train_days, test_days=test_days):
-        scored = [(run(orb, window.train).report, orb) for orb in grid]
-        eligible = [(r, orb) for r, orb in scored if r.trades >= min_train_trades and not _incomplete(r)]
-        if not eligible:
-            results.append(WindowResult(window, None, None, None))
-            continue
-        train, chosen = max(eligible, key=lambda pair: (pair[0].profit_factor, pair[0].net_pnl))  # ties: grid order
-        test = run(chosen, window.test)
-        test_trades += test.trades
-        unresolved, late = unresolved + test.report.unresolved, late + test.report.late_held_bars
-        results.append(WindowResult(window, chosen, train, test.report))
+        def run(orb: OrbConfig, days: tuple[date, ...], run_one: Backtest) -> BacktestResult:
+            return run_one(replace(settings, orb=orb), [bar for day in days for bar in by_day[day]])
+
+        results, test_trades, unresolved, late = [], [], 0, 0
+        for window in windows(sorted(by_day), train_days=train_days, test_days=test_days):
+            scored = [(run(orb, window.train, train_backtest).report, orb) for orb in grid]
+            eligible = [(r, orb) for r, orb in scored if r.trades >= min_train_trades and not _incomplete(r)]
+            if not eligible:
+                results.append(WindowResult(window, None, None, None))
+                continue
+            train, chosen = max(eligible, key=lambda pair: (pair[0].profit_factor, pair[0].net_pnl))  # ties: grid order
+            test = run(chosen, window.test, test_backtest)
+            test_trades += test.trades
+            unresolved, late = unresolved + test.report.unresolved, late + test.report.late_held_bars
+            results.append(WindowResult(window, chosen, train, test.report))
 
     report = summarize(test_trades, settings.paper.starting_cash, unresolved=unresolved, late_held_bars=late)
     return WalkForwardResult(tuple(results), report, _varied(grid), min_train_trades)

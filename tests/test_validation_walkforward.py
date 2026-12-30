@@ -40,7 +40,6 @@ def test_only_selected_test_trades_and_quality_flags_contribute(flag):
     assert result.verdict.startswith("INCOMPLETE" if flag else "GO")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="W2: each OOS span forgets prior equity and PDT entries")
 def test_fixed_strategy_respects_one_rolling_pdt_budget_across_test_spans():
     settings = Settings()
     # Monday trains; Tuesday through Friday each offer one losing round trip.

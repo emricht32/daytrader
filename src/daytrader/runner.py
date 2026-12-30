@@ -61,10 +61,21 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
     )
 
 
-def run_backtest(settings: Settings, bars: Iterable[Bar], journal_path: str | Path = MEMORY) -> BacktestResult:
+def run_backtest(
+    settings: Settings, bars: Iterable[Bar], journal_path: str | Path = MEMORY, *, account: Journal | None = None
+) -> BacktestResult:
+    """``account``: an open backtest journal to CONTINUE (cash, executed-entry history for
+    the PDT and per-day limits, session state) instead of starting a fresh account. The
+    report covers only this run's trades."""
+    if account is not None:
+        return _backtest(settings, bars, account, resume=True)
     with Journal(journal_path, mode="backtest") as journal:
-        engine = build_engine(settings, journal)
-        engine.run(bars)
+        return _backtest(settings, bars, journal, resume=False)
+
+
+def _backtest(settings: Settings, bars: Iterable[Bar], journal: Journal, *, resume: bool) -> BacktestResult:
+    engine = build_engine(settings, journal, resume=resume)
+    engine.run(bars)
     return BacktestResult(
         summarize(
             engine.trades, settings.paper.starting_cash,
