@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, time
 
 import pytest
 
 from daytrader.brokers import PaperBroker
-from daytrader.config import Settings, load_settings
+from daytrader.config import Settings, apply_overrides, load_settings
 from daytrader.engine import Engine
 from daytrader.journal import Journal
 from daytrader.models import AccountSnapshot, Side, Signal, no_target
@@ -126,3 +126,28 @@ def test_active_config_follows_the_strategy_name():
     assert settings.active_config is settings.orb
     changed = settings.with_active_config(replace(settings.orb, range_minutes=5))
     assert changed.orb.range_minutes == 5
+
+
+def test_strategy_sees_bars_after_the_eod_flatten_but_its_signals_are_dropped():
+    strategy = Scripted(timed_signal(at("15:58")), at("15:57"))
+    engine, _ = run(strategy, flat_day())
+    assert len(strategy.seen) == len(minutes("09:30", "16:00"))  # incl. 15:55-15:59: e.g. the prior close
+    assert engine.trades == [] and engine.rejections == {}
+
+
+def test_set_overrides_any_section_with_the_toml_checks():
+    settings = apply_overrides(Settings(), [
+        "strategy.name=spy_momentum", "strategy.spy_momentum.require_positive_morning=false",
+        "risk.flatten_at=15:59", "risk.max_open_positions=5", "paper.slippage_bps=0",
+    ])
+    assert settings.strategy == "spy_momentum" and settings.spy_momentum.require_positive_morning is False
+    assert settings.risk.flatten_at == time(15, 59) and settings.risk.max_open_positions == 5
+    assert settings.paper.slippage_bps == 0.0
+
+
+@pytest.mark.parametrize("spec", [
+    "risk.max_open_positions=5x", "risk.nope=1", "strategy.nope.x=1", "riskmax=1", "strategy.name=nope", "risk.max_open_positions",
+])
+def test_bad_set_is_an_error(spec):
+    with pytest.raises(ValueError):
+        apply_overrides(Settings(), [spec])

@@ -36,6 +36,9 @@ PAGE_LIMIT = 10_000
 HttpGet = Callable[[str, Mapping[str, str]], dict]
 
 
+ADJUSTMENTS = ("raw", "split", "dividend", "all")
+
+
 class AlpacaError(RuntimeError):
     """Fatal problem talking to Alpaca: bad keys, plan limits, bad request."""
 
@@ -102,12 +105,18 @@ def fetch_bars(
     end: datetime,
     *,
     feed: str = "sip",
+    adjustment: str = "split",
     http_get: HttpGet = _http_get,
 ) -> list[Bar]:
-    """Regular-session, split-adjusted 1-minute bars in [start, end), sorted by time.
+    """Regular-session 1-minute bars in [start, end), sorted by time. ``adjustment``:
+    "split" (default) or "all" (splits and dividends: a price compared across days, like
+    a prior close, then has no artificial drop on an ex-dividend date); also "raw",
+    "dividend". Every bar in one file must use one adjustment.
 
     The free plan serves historical SIP data except for the most recent 15 minutes.
     """
+    if adjustment not in ADJUSTMENTS:
+        raise ValueError(f"adjustment must be one of {ADJUSTMENTS}, got {adjustment!r}")
     params: dict[str, str | int] = {
         "symbols": ",".join(symbols),
         "timeframe": "1Min",
@@ -115,7 +124,7 @@ def fetch_bars(
         "end": _rfc3339(end),
         "limit": PAGE_LIMIT,
         "feed": feed,
-        "adjustment": "split",
+        "adjustment": adjustment,
         "sort": "asc",
     }
     bars: list[Bar] = []

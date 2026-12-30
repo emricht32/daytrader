@@ -18,14 +18,13 @@ Train spans may reuse earlier test days; test spans never overlap.
 from __future__ import annotations
 
 import itertools
-import tomllib
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
 from datetime import date
 from functools import partial
 
-from daytrader.config import Settings, override
+from daytrader.config import Settings, override, toml_value
 from daytrader.journal import Journal
 from daytrader.market import trading_day
 from daytrader.metrics import Report, format_report, summarize, verdict
@@ -148,8 +147,8 @@ def format_walk_forward(result: WalkForwardResult) -> str:
 
 def _number(name: str, text: str) -> object:
     try:
-        return tomllib.loads(f"v = {text.strip()}")["v"]
-    except tomllib.TOMLDecodeError:
+        return toml_value(text)
+    except ValueError:
         raise ValueError(f"--grid {name}: {text.strip()!r} is not a number") from None
 
 

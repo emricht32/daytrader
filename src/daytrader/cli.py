@@ -10,7 +10,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import TextIO
 
-from daytrader.config import Settings, load_dotenv, load_settings
+from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings
 from daytrader.control import SESSION_BUSY_TIMEOUT, Inbox
 from daytrader.feeds import load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
@@ -26,9 +26,8 @@ def main(argv: list[str] | None = None) -> None:
     args = _parser().parse_args(argv)
     configure_logging(verbose=args.verbose, command=args.command)
     load_dotenv(Path(".env"))
-    settings = load_settings(args.config)
     try:
-        args.handler(args, settings)
+        args.handler(args, apply_overrides(load_settings(args.config), args.set))
     except Exception as exc:  # AlpacaError, bad CSV, bad config: one clean line, not a traceback
         if args.verbose:
             raise
@@ -82,7 +81,9 @@ def _fetch(args: argparse.Namespace, settings: Settings) -> None:
 
     start = datetime.combine(args.start, time(0), ET)
     end = datetime.combine(args.end + timedelta(days=1), time(0), ET)  # --end is inclusive
-    bars = fetch_bars(Credentials.from_env(), _symbols(args.symbols), start, end, feed=args.feed)
+    bars = fetch_bars(
+        Credentials.from_env(), _symbols(args.symbols), start, end, feed=args.feed, adjustment=args.adjustment
+    )
     print(f"saved {save_csv(bars, args.out)} bars to {args.out}")
 
 
@@ -122,6 +123,10 @@ def _date(text: str):
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="daytrader", description="Rules-based day trading with a built-in paper broker.")
     parser.add_argument("--config", type=Path, help="TOML settings file (defaults are used if omitted)")
+    parser.add_argument(
+        "--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
+        help="override one setting after --config, repeatable, e.g. --set risk.flatten_at=15:59",
+    )
     parser.add_argument("--journal", help=f"SQLite journal path (backtests: in-memory, paper: {PAPER_JOURNAL})")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every bar and show full tracebacks")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -158,6 +163,10 @@ def _parser() -> argparse.ArgumentParser:
     fetch.add_argument("--end", type=_date, required=True, help="YYYY-MM-DD, inclusive")
     fetch.add_argument("--out", type=Path, default=Path("data/bars.csv"))
     fetch.add_argument("--feed", choices=["sip", "iex"], default="sip")
+    fetch.add_argument(
+        "--adjustment", choices=["raw", "split", "dividend", "all"], default="split",
+        help="price adjustment; 'all' also removes dividend drops (needed by spy_momentum's prior close)",
+    )
     fetch.set_defaults(handler=_fetch)
 
     paper = commands.add_parser("paper", help="paper trade live Alpaca minute bars with the built-in paper broker")

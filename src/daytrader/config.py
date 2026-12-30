@@ -7,13 +7,14 @@ from __future__ import annotations
 import os
 import tomllib
 import typing
+from collections.abc import Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import time
 from pathlib import Path
 
 from daytrader.brokers.paper import PaperConfig
 from daytrader.risk import RiskConfig
-from daytrader.strategies import STRATEGIES, OrbConfig
+from daytrader.strategies import STRATEGIES, OrbConfig, SpyMomentumConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,7 @@ class Settings:
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategy: str = "orb"
     orb: OrbConfig = field(default_factory=OrbConfig)
+    spy_momentum: SpyMomentumConfig = field(default_factory=SpyMomentumConfig)
 
     def __post_init__(self) -> None:
         if self.strategy not in STRATEGIES:
@@ -52,6 +54,37 @@ def load_settings(path: Path | None) -> Settings:
         strategy=_coerce("[strategy].name", str, strategy.get("name", "orb")),
         **{name: _build(spec.config, strategy.get(name, {})) for name, spec in STRATEGIES.items()},
     )
+
+
+def apply_overrides(settings: Settings, specs: Sequence[str]) -> Settings:
+    """``--set`` values on top of ``settings``, e.g. ``risk.flatten_at=15:59`` or
+    ``strategy.spy_momentum.require_positive_morning=false``. Each value is read as a TOML
+    value, else as a bare string, then checked exactly like the TOML file (so ``5x`` for
+    an integer is still an error, not a string)."""
+    for spec in specs:
+        path, sep, text = spec.partition("=")
+        *section, key = path.strip().split(".")
+        try:
+            value = toml_value(text)
+        except ValueError:
+            value = text.strip()
+        section = ".".join(section)
+        name = section.removeprefix("strategy.") if section.startswith("strategy.") else section
+        if sep and section in {"paper", "risk"} | {f"strategy.{s}" for s in STRATEGIES}:
+            settings = replace(settings, **{name: override(getattr(settings, name), {key: value})})
+        elif sep and section == "strategy" and key == "name":
+            settings = replace(settings, strategy=_coerce("strategy.name", str, value))
+        else:
+            raise ValueError(f"--set {spec!r}: expected paper.KEY=V, risk.KEY=V, strategy.name=V or strategy.NAME.KEY=V")
+    return settings
+
+
+def toml_value(text: str) -> object:
+    """One TOML value (``3``, ``1.5``, ``true``, ``"SPY"``); ValueError if it isn't one."""
+    try:
+        return tomllib.loads(f"v = {text.strip()}")["v"]
+    except tomllib.TOMLDecodeError:
+        raise ValueError(f"{text.strip()!r} is not a TOML value") from None
 
 
 def load_dotenv(path: Path) -> None:

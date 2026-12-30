@@ -128,8 +128,8 @@ uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid r
 * Each window tries every grid combination on `--train-days` (default 120). It picks the
   highest profit factor with at least `--min-train-trades` (default 20) trades, then
   trades that setting once on the next `--test-days` (default 20).
-* The verdict uses **only the test-day trades**. Grid names are `[strategy.orb]` keys,
-  checked like the config file. Risk limits are never tuned.
+* The verdict uses **only the test-day trades**. Grid names are keys of the active
+  `[strategy.<name>]` table, checked like the config file. Risk limits are never tuned.
 * The test spans are traded as **one account**: cash, the PDT count and the per-day limits
   carry from one span into the next, so the out-of-sample record is a path a real account
   could have taken. (Each training run starts from fresh starting cash.)
@@ -139,6 +139,40 @@ uv run daytrader walkforward data/bars.csv --grid range_minutes=5,15,30 --grid r
 On the 250-day, 5-symbol random walk (seed 11), the plain backtest shows **+$2,035**
 (PF 1.13), and walk-forward on the same bars shows **−$410** (PF 0.90). That gap is what
 overfitting looks like.
+
+## Research strategies
+
+`[strategy] name` picks the strategy (default `orb`). Each research strategy has a config
+in `configs/` that states its test setup, and a **benchmark** it must beat: making money
+isn't enough if simply holding the same exposure made more. `--set SECTION.KEY=VALUE`
+(repeatable) overrides one setting after `--config`, with the same checks as the file.
+
+The papers cited are why each rule is worth *testing*. They aren't evidence that this
+adaptation (minute bars, these costs, this fill model) works.
+
+### 1. SPY last-half-hour momentum (`spy_momentum`)
+
+Motivated by Gao, Han, Li & Zhou (2018), *Market intraday momentum*. On full-length
+sessions, if SPY's 10:00 price (the 09:59 close) is above the prior session's final-minute
+close, buy at 15:30 (fills at the 15:30 open) and exit at 15:55. Early-close days, and days
+missing either price, are skipped. Equal-dollar size (`size_pct`), with a 2% protective
+stop that the published rule doesn't have.
+
+```sh
+uv run daytrader fetch --symbols SPY --start 2016-01-01 --end 2026-12-01 --adjustment all --out data/spy.csv
+C=configs/spy_momentum.toml
+uv run daytrader --config $C backtest data/spy.csv                                   # rule, 15:30-15:55
+uv run daytrader --config $C --set strategy.spy_momentum.require_positive_morning=false \
+  backtest data/spy.csv                                                               # benchmark: every day
+uv run daytrader --config $C --set strategy.spy_momentum.exit_at=15:59 --set risk.flatten_at=15:59 \
+  backtest data/spy.csv                                                               # rule, to the close
+```
+
+`--adjustment all` matters: with split-only prices every ex-dividend morning looks like a
+drop of the dividend. "To the close" exits at the 15:59 open, the last price this
+minute-bar fill model can trade (no closing-auction fills). The config turns the PDT guard
+off to measure the rule. A real account under $25k could take only 3 of these trades
+per 5 days.
 
 ## Architecture
 

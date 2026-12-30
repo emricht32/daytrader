@@ -14,7 +14,8 @@ on the order bars arrive in:
    exits already due before the minute's open (missed EOD, halt, an EOD time that fell in
    a gap with no bars) and scheduled exits due by the decision time are requested -> every
    symbol's fills (sorted by symbol) -> portfolio checks (daily loss halt, EOD flatten) on
-   fresh marks -> the strategy sees the whole minute's bars and returns its signals.
+   fresh marks -> the strategy sees the whole minute's bars and returns its signals (it sees
+   every minute; signals decided at or after the EOD flatten time are dropped).
 4. A bar for an already-closed minute, or a second bar for a symbol in an open minute, is
    ignored and journaled. If an ignored late bar belonged to a HELD symbol, the outcome it
    could have changed is unknowable: it's counted in ``late_held_bars`` and the run is
@@ -192,11 +193,13 @@ class Engine:
             self._journal.record_event(self._decided_at, "halt", f"daily loss limit hit, equity {equity:.2f}")
             self._journal.save_session(self._day, self._risk.day_start_equity, halted=True)
             self._flatten("daily_loss_limit")
-        if self._risk.should_flatten(self._decided_at):
+        eod = self._risk.should_flatten(self._decided_at)
+        if eod:
             self._flatten("eod")
+        signals = self._strategy.on_minute(bars)  # every minute, even after the EOD exit: a
+        if eod:  # strategy's history (a prior close, a volume baseline) needs the last bars too
             return
-
-        for signal in self._strategy.on_minute(bars):
+        for signal in signals:
             self._handle(signal)
 
     def _ignore_late(self, bar: Bar) -> None:
