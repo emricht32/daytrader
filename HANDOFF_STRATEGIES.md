@@ -1,9 +1,9 @@
-# Handoff: research strategies (state as of `b0abba4` plus the first real-data runs, 2026-12-29)
+# Handoff: research strategies (state as of S3, after `d882bdd`, 2026-12-29)
 
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (312 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (328 tests,
 about 13 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -30,9 +30,10 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Plain ORB (`orb`, the original) | **NO-GO**, re-run on the fixed engine (section 2.1): 5 symbols PF 0.91, 100 symbols PF 0.83. Both are PDT-capped (see the note there). |
 | Strategy 1 `spy_momentum` | **NO-GO** (section 2.1). The rule doesn't beat its every-day benchmark. Treat it as dead. |
 | Strategy 2 `rvol_orb` | **NO-GO** (section 2.1), PF 1.11 vs 1.00 for its benchmark on 100 names chosen today. The only run that beat its benchmark. |
-| Strategy 3 slot momentum | Not started. Spec in section 5. |
-| Strategy 5 reversal | Not started. Blocked on data (quotes, earnings, halts). |
-| Strategy 4 pairs | Not started. Needs a separate two-leg simulator; blocked on data (industry, borrow). |
+| Strategy 3 `slot_momentum` | Implemented, tested. **Never run on real data.** Section 5. |
+| Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
+| Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
+| Strategies A, B, C | Next, in that order (section 7): trade-count, trade-size and market-regime momentum. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
@@ -152,19 +153,25 @@ Build order: **3, then 5, then 4.**
 - **Benchmark:** equal-weight the eligible universe over the same half-hour.
 - **Do not** try all 13 half-hour slots and report the winner.
 
-Implementation notes and open issues:
+**Built** (`strategies/slot_momentum.py`, `configs/slot_momentum.toml`,
+`tests/test_slot_momentum.py`). How the open issues were settled:
 - Slot return = 14:29 close / 13:59 close - 1. The entry decision is at the end of 13:59
   (fills at the 14:00 open); `exit_at` 14:30 fills at the 14:30 open.
-- **"Full sessions" vs `SessionSeries`:** early-close days (13:00) have no 14:00 slot, and
-  `window()` demands consecutive trading days. So it needs a variant that counts only
-  full sessions, or one early close breaks every score for 20 days.
-- SPY must be in the data but never traded or ranked (it's the market leg).
-- **Benchmark as trades is awkward:** 100 positions at ~1% of $25k is about $250 each,
-  and whole-share rounding distorts it. Probably compute the benchmark as a return series
-  (mean slot return of the eligible universe, same costs) rather than 100 paper trades.
-  Decide before building.
-- "Freeze monthly" needs the universe chosen on the month's first session from data
-  before it.
+- **Full sessions:** `SessionSeries(n, full_sessions_only=True)` counts only 16:00-close
+  sessions (`market.full_sessions_back`, `is_full_session`), so an early close isn't a
+  gap. A test proves the plain series would break the score.
+- SPY is `market_symbol`: it's needed in the data and is never ranked or traded.
+- **Benchmark = trades, decided by the owner:** `benchmark=true` buys every eligible stock
+  at 100/N % in the same engine, with the same fills and costs. Both runs use a $1M
+  research account (`[paper] starting_cash`), so ~1% positions round to whole shares.
+  Compare return %, PF and avg R, not $ per trade. `max_position_pct = 20` caps a
+  benchmark position only when fewer than 5 names are eligible.
+- **Freeze monthly:** the universe is chosen on the first minute of the month's first
+  session, from the previous 20 sessions' median dollar volume. A month whose first
+  session isn't in the data gets no universe. That's strict, and it costs a walk-forward
+  window up to a month of warm-up, but walk-forward isn't needed here: nothing is tuned.
+- `top_n` (5) and `universe_size` (100) are settings. The slot (14:00-14:30) and the
+  20-session lookback are constants, so nobody can search over them by accident.
 
 ### Strategy 5: short-horizon reversal
 
@@ -284,15 +291,36 @@ current, not point-in-time), historical borrow availability and fees (Alpaca's
    all NO-GO.
 2. ~~Measure the store at scale~~ **Done** (section 6): flat memory, ~50 min per
    100-symbol 3x3 walk-forward.
-3. **S3**, with the full-session series variant and a decision on how to compute the
-   benchmark. It holds half-hour, equal-dollar positions like S1. If S1's losses are
-   costs (section 2.1), S3 needs more than ~4 bps per trade before costs just to break
-   even.
+3. **Run S3** (built, never run on real data): add SPY to `data/stocks100.db`, then run
+   the rule and the benchmark (README section 3). It holds half-hour, equal-dollar
+   positions like S1. Each fill pays 2 bps slippage, so it needs more than ~4 bps per
+   trade before costs just to break even. On a 100-symbol store, "top 100" is every
+   symbol: the monthly universe selects nothing.
    - Optional, cheap: re-run the ORB walk-forward with `--set risk.enforce_pdt=false` to
      see the rule without the PDT cap.
-4. **S5** only after historical quotes are confirmed (otherwise it can't meet its spec),
-   plus an earnings source.
-5. **S4** last, as a separate two-leg simulator, after industry and borrow data are found.
+4. **New strategies A, B, C, in that order** (agreed 2026-12-29). Each is simple and
+   long-only, holds up to 5 names x 20% until 15:55, and has a benchmark that drops its one
+   new filter:
+   - **A, participation momentum:** at 10:00, the 5 highest positive morning returns
+     (09:59 close / 09:30 open - 1) with relative trade count >= 2 (trades 09:30-09:59 vs
+     the same window over the previous 20 sessions) and the 09:59 close above session
+     VWAP. Stop at the 09:30-09:59 low. Benchmark: top 5 by morning return, no filters.
+   - **B, big-print momentum:** at 10:00, among up-morning stocks, the 5 highest ratios of
+     average trade size (volume / trades, 09:30-09:59) to its 20-session norm, ratio >= 1.5.
+     Stop at the morning low. Benchmark: the same stocks ranked by morning return.
+   - **C, market-regime trend:** at 10:30, stocks up >= 1% on the day and above their VWAP;
+     buy the top 5 by day return only if SPY is above its VWAP. Fixed stop at the stock's
+     10:30 VWAP. Benchmark: the same picks without the SPY condition.
+   - **Prerequisite for A and B:** keep Alpaca's per-bar trade count (`n`) and VWAP (`vw`).
+     Today `parse_bar` drops them. They go into `Bar`, the store (new format version) and
+     the CSV, and the data needs a refetch. Trade count is trades, not orders: real order
+     counts need order-book data Alpaca doesn't provide historically. Live paper streams
+     IEX, so its counts are a fraction of the SIP counts in backtests.
+   - **Judge on untouched data:** 2025-2026 has been seen. Develop there, then judge on a
+     fresh 2021-2024 fetch.
+5. **S5 and S4: paused** (owner's decision, 2026-12-29). The specs and blockers in section
+   5 still apply. S5 needs historical quotes and an earnings source; S4 needs a separate
+   two-leg simulator, industry data and borrow data.
 6. Reserve a final date range that **no** strategy is tuned on, and judge all of them there
    once.
 

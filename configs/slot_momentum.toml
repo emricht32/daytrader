@@ -1,0 +1,23 @@
+# Strategy 3: same-time-of-day momentum, 14:00-14:30 (research evaluation; paper only).
+# Rule:       monthly universe = top 100 by 20-session median dollar volume; at 14:00 buy
+#             the 5 highest POSITIVE scores (mean 14:00-14:30 return over the previous 20
+#             full sessions minus SPY's), equal dollars; exit at the 14:30 open.
+# Benchmark:  --set strategy.slot_momentum.benchmark=true  (every eligible stock, equal dollars)
+# Data:       the symbols you fetch ARE the universe (survivorship), plus SPY (the market
+#             leg, never traded). Needs a month's first session with 20 sessions before it.
+# Compare the two by return %, profit factor and avg R, not $ per trade (the benchmark
+# holds ~100 small positions, the rule 5 large ones).
+
+[paper]
+# A research account, not a real one: the benchmark's ~1% positions must round to whole
+# shares without distorting the equal weights ($250 of a $180 stock is 1 share, 72%).
+starting_cash = 1000000
+
+[risk]
+enforce_pdt = false        # measure the rule (irrelevant above $25k anyway)
+max_open_positions = 100   # the benchmark holds the whole eligible universe
+max_trades_per_day = 100
+max_position_pct = 20.0    # the rule's 5 slots of 20% each
+
+[strategy]
+name = "slot_momentum"

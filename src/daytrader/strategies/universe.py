@@ -11,30 +11,37 @@ import statistics
 from collections import defaultdict, deque
 from datetime import date
 
-from daytrader.market import business_days_back, trading_day
+from daytrader.market import business_days_back, full_sessions_back, is_full_session, trading_day
 from daytrader.models import Bar
 
 
 class SessionSeries:
-    """One value per symbol per trading day, keeping the last ``length`` days."""
+    """One value per symbol per trading day, keeping the last ``length`` days.
 
-    def __init__(self, length: int) -> None:
+    ``full_sessions_only``: count only full (16:00-close) sessions. For a value that only
+    exists on full sessions, like a 14:00-14:30 return, an early close is then not a gap."""
+
+    def __init__(self, length: int, *, full_sessions_only: bool = False) -> None:
         self._length = length
+        self._full_only = full_sessions_only
+        self._back = full_sessions_back if full_sessions_only else business_days_back
         self._values: dict[str, deque[tuple[date, float]]] = defaultdict(lambda: deque(maxlen=length))
 
     def add(self, symbol: str, day: date, value: float) -> None:
+        if self._full_only and not is_full_session(day):
+            raise ValueError(f"{symbol}: {day} is not a full session")
         series = self._values[symbol]
         if series and series[-1][0] >= day:
             raise ValueError(f"{symbol}: {day} added after {series[-1][0]}")
         series.append((day, value))
 
     def window(self, symbol: str, today: date) -> list[float] | None:
-        """The values of EXACTLY the ``length`` trading days before ``today``, or None if
-        any of them is missing (a gap must not be papered over with older days)."""
+        """The values of EXACTLY the ``length`` sessions before ``today``, or None if any of
+        them is missing (a gap must not be papered over with older days)."""
         series = self._values.get(symbol)
         if not series or len(series) < self._length:
             return None
-        if series[0][0] != business_days_back(today, self._length) or series[-1][0] != business_days_back(today, 1):
+        if series[0][0] != self._back(today, self._length) or series[-1][0] != self._back(today, 1):
             return None
         return [value for _, value in series]
 

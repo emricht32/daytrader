@@ -237,6 +237,50 @@ uv run daytrader --config $C --set strategy.rvol_orb.volume_filter=false backtes
 * On the random-walk `demo` the rule takes **0 trades**: synthetic volume never doubles.
   The benchmark does trade there.
 
+### 3. Same-time-of-day momentum, 14:00–14:30 (`slot_momentum`)
+
+Motivated by Heston, Korajczyk & Sadka (2010), *Intraday patterns in the cross-section of
+stock returns*: a stock's return in a half-hour slot tends to repeat in the same slot on
+later days.
+
+1. **Universe:** on each month's first session, freeze the 100 symbols with the highest
+   median daily dollar volume over the previous 20 sessions. SPY and the excluded symbols
+   are never in it. If the month's first session isn't in the data, that month has no
+   universe and no trades.
+2. **Score at 14:00** (decided on the 13:59 close): the stock's mean 14:00–14:30 return
+   (14:29 close / 13:59 close − 1) over the previous 20 **full** sessions, minus SPY's
+   mean over the same sessions. All 20 observations are required. Early-close days have
+   no 14:00 slot; they're skipped, not counted as gaps.
+3. **Buy the 5 highest positive scores**, each 20% of equity (unused slots stay in
+   cash). They exit at the 14:30 open. One basket a day, with a 2% protective stop the
+   published rule doesn't have.
+
+**Benchmark:** `benchmark=true` buys **every** eligible stock (in the universe, with a
+full score and a 13:59 bar) in equal dollars, with the same times, stop and costs.
+
+```sh
+uv run daytrader fetch --symbols SPY --start 2025-01-01 --end 2026-12-01 --out data/stocks100.db  # add the market leg
+C=configs/slot_momentum.toml
+uv run daytrader --config $C backtest data/stocks100.db                                          # rule
+uv run daytrader --config $C --set strategy.slot_momentum.benchmark=true backtest data/stocks100.db  # benchmark
+```
+
+* **SPY must be in the same store**, fetched with the same feed, adjustment and dates;
+  the store refuses anything else. It's the market leg and is never traded.
+* **A $1M research account** (`[paper] starting_cash` in the config). The benchmark holds
+  ~100 positions of ~1% each; at $25k that's ~$250 each, and whole shares would distort
+  the equal weights. Compare the two runs by return %, profit factor and average R, not
+  $ per trade.
+* **The slot is fixed on purpose.** Don't try all 13 half-hour slots and report the
+  winner; that's fitting noise. The slot isn't a setting.
+* On a 100-symbol store the "top 100" is every symbol, so the universe selects nothing,
+  and today's liquid names carry survivorship bias. The first trade needs a month start
+  with 20 sessions before it (about February, for data starting in January).
+* Every fill pays 2 bps slippage (entry and exit), so the slot has to earn more than
+  about 4 bps per trade before costs to break even.
+* The −2% daily loss kill switch applies to both runs. A full basket held for half an
+  hour can trip it.
+
 ## Architecture
 
 ```
@@ -312,7 +356,9 @@ Unknown config keys are errors, so a typo can't silently loosen a risk limit.
    That run predated the validation-review fixes. **Re-run on the fixed engine
    (`run_research.sh`): still NO-GO**: 5 symbols PF 0.91 (212 trades), 100 symbols PF
    0.83 (235). Both are capped by the PDT guard. Research strategies 1 (PF 0.52, no
-   better than its benchmark) and 2 (PF 1.11 vs 1.00) are NO-GO too. 3-5 are next. The
+   better than its benchmark) and 2 (PF 1.11 vs 1.00) are NO-GO too. 3 is built, not yet
+   run on real data. 4 and 5 are paused; three simpler momentum strategies (A, B, C) are
+   next. The
    `.db` bar store held a 100-symbol walk-forward at 43 MB peak. Results, state, specs
    and data blockers: `HANDOFF_STRATEGIES.md`.
 4. (done) MCP server: `status`, `pnl`, `pause`, `resume`, `flatten_all` (`daytrader mcp`)

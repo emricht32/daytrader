@@ -11,6 +11,7 @@ unknowable until announced: add it here when it is.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from functools import cache
 from zoneinfo import ZoneInfo
@@ -61,10 +62,24 @@ def session_close(day: date) -> time:
 
 def business_days_back(day: date, count: int) -> date:
     """The trading day ``count`` trading days before ``day``."""
+    return _days_back(day, count, is_trading_day)
+
+
+def is_full_session(day: date) -> bool:
+    """A trading day with the regular 16:00 close (not an early close)."""
+    return is_trading_day(day) and session_close(day) == CLOSE
+
+
+def full_sessions_back(day: date, count: int) -> date:
+    """The full session ``count`` full sessions before ``day`` (early closes don't count)."""
+    return _days_back(day, count, is_full_session)
+
+
+def _days_back(day: date, count: int, counts: Callable[[date], bool]) -> date:
     current = day
     while count > 0:
         current -= timedelta(days=1)
-        if is_trading_day(current):
+        if counts(current):
             count -= 1
     return current
 
