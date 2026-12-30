@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (450 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (451 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -35,7 +35,7 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy 3 `slot_momentum` | **NO-GO** (section 2.1): PF 0.79 vs 0.75 for its benchmark, both about -16.7%. Gross is about zero and costs are the loss. Treat it as dead. |
 | Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
-| Strategy A `participation_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +32.89% vs -9.91%, daily diff +7.43 bps [-2.85, +17.71]. Trade count carries it; VWAP adds nothing. Count-only (+41.01%) is the candidate for one untouched-range test. |
+| Strategy A `participation_momentum` | **Dead: failed out of sample** (section 2.1). In sample (2025-2026) count-only made +41.01%; on untouched 2021-2024 it made +4.76% vs -6.74% for the benchmark, daily diff +0.39 bps [-6.84, +7.62], same exposure +0.59 [-2.74, +3.93]: NO EVIDENCE. |
 | Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
 | Strategy D `burst_scalp` | **NO-GO, no evidence vs benchmark** (section 2.1): -50.22% on 7,956 trades vs -50.92% for its benchmark. Gross about zero; costs are the whole loss. Treat it as dead. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
@@ -153,6 +153,22 @@ Next (owner's call): freeze "A, count only" (`use_vwap=false`) as the candidate 
 judge it once, `--paired` against the benchmark, on an untouched range (a 2021-2024
 fetch), rather than tuning further here. An exposure-matched control (the benchmark at the
 rule's daily exposure) would separate selection from exposure; it doesn't exist yet.
+
+**Out of sample: A, count only, on 2021-2024 (owner's run, 2026-12-30).** Frozen rule
+(`use_vwap=false`), run once with `--paired` on `data/stocks101_2021_2024.db`: the same
+101 symbols, 1,005 sessions. Symbols listed after their IPO have fewer days (ARM 327,
+RIVN 789, HOOD 862, COIN 936); the rest have all 1,005.
+
+| 2021-2024 | Return | Trades | PF | Invested | Turnover | LL days |
+|---|---|---|---|---|---|---|
+| A count-only | +4.76% | 1,372 | 1.02 | 675/1,005 | 0.27x/day | 12 |
+| Benchmark | -6.74% | 4,922 | 0.99 | 985/1,005 | 0.96x/day | 113 |
+
+Paired: daily diff +0.39 bps (sd 116.87) [-6.84, +7.62]; 5-day blocks [-6.76, +7.54];
+same exposure +0.59 bps [-2.74, +3.93]. **NO EVIDENCE.** In sample the daily diff was
++7.43 bps; out of sample it is +0.39. The 2025-2026 edge didn't carry over: A is dead, and
+there's nothing to tune on 2021-2024 without spending the untouched range. That range is
+still unseen by every other rule, so S2 (frozen) can be judged on it once.
 
 Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
 reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).

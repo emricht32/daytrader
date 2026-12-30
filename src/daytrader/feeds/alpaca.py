@@ -65,7 +65,8 @@ class Credentials:
 def parse_bar(symbol: object, raw: object) -> Bar:
     """Alpaca bar JSON (same shape for REST and stream). ``t`` is the bar start, with an
     explicit UTC offset. ``n`` (trade count) and ``vw`` (VWAP) are kept when present (None
-    when absent). Any malformed record (not an object, missing or null field, bad or
+    when absent). A ``vw`` of exactly 0 is Alpaca's "no VWAP" (seen on SMCI's 2018-08-23
+    daily bar, its Nasdaq delisting day) and is read as unknown. Any malformed record (not an object, missing or null field, bad or
     overflowing number, offset-free time, bad bar) raises ValueError."""
     if not isinstance(symbol, str) or not symbol:
         raise ValueError(f"malformed bar: symbol {symbol!r}")
@@ -76,6 +77,7 @@ def parse_bar(symbol: object, raw: object) -> Bar:
         prices = (float(raw["o"]), float(raw["h"]), float(raw["l"]), float(raw["c"]))
         volume = float(raw.get("v", 0))
         vwap = float(raw["vw"]) if raw.get("vw") is not None else None
+        vwap = None if vwap == 0 else vwap  # 0: no VWAP, not a price; a negative one is still an error
     except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError(f"malformed bar {symbol}: missing, null or overflowing field {exc}") from None
     if ts.tzinfo is None:  # never guess with the host's timezone

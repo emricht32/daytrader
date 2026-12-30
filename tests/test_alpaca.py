@@ -84,7 +84,13 @@ def test_trade_count_and_vwap_are_kept_when_alpaca_sends_them():
     assert (bare.trades, bare.vwap) == (None, None)  # absent: unknown, never a made-up 0
 
 
-@pytest.mark.parametrize("bad", [{"n": 1.5}, {"n": "57"}, {"n": -1}, {"vw": 0}, {"vw": "x"}])
+def test_a_zero_vwap_is_unknown_not_a_bad_bar():
+    """SMCI's 2018-08-23 daily bar came with vw 0 and stopped the whole daily fetch."""
+    bar = parse_bar("SMCI", raw_bar("2018-08-23T04:00:00Z") | {"n": 12, "vw": 0})
+    assert (bar.close, bar.trades, bar.vwap) == (100.5, 12, None)
+
+
+@pytest.mark.parametrize("bad", [{"n": 1.5}, {"n": "57"}, {"n": -1}, {"vw": -1}, {"vw": "x"}])
 def test_a_malformed_trade_count_or_vwap_rejects_the_bar(bad):
     with pytest.raises(ValueError):
         parse_bar("AAPL", raw_bar("2026-01-05T14:30:00Z") | bad)
