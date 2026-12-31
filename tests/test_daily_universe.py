@@ -188,6 +188,13 @@ def test_cli_daily_checks_the_universe_against_the_files_pre_filter(tmp_path, ca
     assert "Universe        top 1 by 63-day median dollar volume" in out and expected in out
 
 
+def test_cli_daily_reports_how_much_vol_managed_momentum_held(tmp_path, capsys):
+    csv = write_universe(tmp_path)
+    main(["daily", str(csv), "--strategy", "momentum", "--param", "vol_managed=true", "--param", "min_dollar_volume=0"])
+    out = capsys.readouterr().out
+    assert "Vol managed     picks held at 100% of equity on average" in out  # flat prices: nothing to scale
+
+
 def test_cli_daily_start_and_end_limit_the_measured_days(tmp_path, capsys):
     csv = write_universe(tmp_path)
     main(["daily", str(csv), "--strategy", "trend", "--start", "2025-11-03", "--end", "2025-12-31"])

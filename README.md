@@ -520,6 +520,14 @@ Read before trusting a number:
   paired verdict doesn't call it skill.
 * `--param` changes a strategy setting; `benchmark` can't be set, the benchmark always
   runs alongside. Don't tune: run the defaults once.
+* **Volatility-managed momentum** (`--param vol_managed=true`, after Barroso &
+  Santa-Clara 2015): at each month end the picks get w = min(1, vol(benchmark basket) /
+  vol(picks)) of equity, both measured over the last 126 sessions, the rest in cash. Plain
+  momentum ran at twice its benchmark's volatility for the same Sharpe; this asks whether
+  it wins at the benchmark's risk. The paper scales a long-short factor to a fixed
+  target; this long-only version targets the benchmark's current volatility and never
+  levers up. `daily` prints the average fraction held. `./run_vol_momentum.sh` runs it on
+  the point-in-time universe: full period, each half, 0 bps.
 * `--start`/`--end` limit the measured days; days before `--start` only warm the
   strategy, and the account opens holding its latest target.
 

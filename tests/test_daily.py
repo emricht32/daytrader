@@ -4,6 +4,8 @@ filter, and the paired comparison with each strategy's benchmark."""
 from __future__ import annotations
 
 import random
+import statistics
+from dataclasses import replace
 from datetime import date, time, timedelta
 
 import pytest
@@ -168,6 +170,62 @@ def test_momentum_holds_its_picks_and_does_not_retrade_an_unchanged_target():
     traded = [i for i, t in enumerate(result.turnover) if t > 0]
     assert traded == [first]  # the same two leaders every month: bought once, never churned
     assert result.trades == 2 and result.exposure[first] > 0.99
+
+
+def oscillating(symbol: str, swing: float, *, drift: float = 0.0, days=YEAR_DAYS) -> list[Bar]:
+    """Daily returns of exactly drift + swing, drift - swing, alternating."""
+    out, close = [], 100.0
+    for i, day in enumerate(days):
+        if i:
+            close *= 1 + drift + (swing if i % 2 else -swing)
+        out.append(bar(symbol, day, close))
+    return out
+
+
+def history_of(*bar_lists) -> History:
+    h, by_day = History(), {}
+    for b in (b for bars in bar_lists for b in bars):
+        by_day.setdefault(b.ts.date(), {})[b.symbol] = b
+    for day in sorted(by_day):
+        h.add(day, by_day[day])
+    return h
+
+
+def test_vol_managed_momentum_scales_its_picks_to_the_benchmark_baskets_volatility():
+    """Momentum ran at twice its benchmark's volatility for the same Sharpe. Managed, the
+    picks get only as much equity as keeps them at the basket's 126-session volatility."""
+    h = history_of(oscillating("HI", 0.02), *(oscillating(f"LO{i}", 0.005) for i in range(3)))
+    strategy = Momentum(MomentumConfig(vol_managed=True))
+    basket = ["HI", "LO0", "LO1", "LO2"]
+    # basket daily returns: +-(0.02 + 3 x 0.005) / 4 = +-0.00875, the pick's +-0.02
+    assert strategy.vol_scale(["HI"], basket, h) == pytest.approx(0.00875 / 0.02)
+    assert strategy.vol_scale(["LO0"], basket, h) == 1.0  # calmer than the basket: never levered up
+    # the window is the last 126 sessions: a pick that only got wild 50 sessions ago
+    swings = [0.005] * (len(YEAR_DAYS) - 51) + [0.02] * 50
+    wild_late = [bar("LATE", YEAR_DAYS[0], 100.0)]
+    for i, (day, swing) in enumerate(zip(YEAR_DAYS[1:], swings, strict=True), start=1):
+        wild_late.append(bar("LATE", day, wild_late[-1].close * (1 + (swing if i % 2 else -swing))))
+    h = history_of(wild_late, *(oscillating(f"LO{i}", 0.005) for i in range(3)))
+    late = [(swing if i % 2 else -swing) for i, swing in enumerate(swings, start=1)][-126:]
+    lo = [(0.005 if i % 2 else -0.005) for i in range(1, len(YEAR_DAYS))][-126:]
+    expected = statistics.stdev([(a + 3 * b) / 4 for a, b in zip(late, lo, strict=True)]) / statistics.stdev(late)
+    assert strategy.vol_scale(["LATE"], ["LATE", "LO0", "LO1", "LO2"], h) == pytest.approx(expected)
+    short = history_of(oscillating("NEW", 0.02, days=YEAR_DAYS[:100]))
+    assert strategy.vol_scale(["NEW"], ["NEW"], short) == 1.0  # can't measure 126 sessions: unscaled
+
+
+def test_vol_managed_rule_holds_cash_and_its_benchmark_does_not():
+    bars = sorted([*oscillating("HOT", 0.03, drift=0.003), *oscillating("MID", 0.005, drift=0.001),
+                   *oscillating("SLOW", 0.005, drift=0.0005)], key=lambda b: (b.ts, b.symbol))
+    config = MomentumConfig(top_n=1, vol_managed=True, min_dollar_volume=0)
+    rule, control = Momentum(config), Momentum(replace(config, benchmark=True))
+    rule_result = simulate(rule, bars, starting_cash=100_000, slippage_bps=0)
+    control_result = simulate(control, bars, starting_cash=100_000, slippage_bps=0)
+    (day, scale), *_ = rule.scales
+    assert 0.3 < scale < 0.5  # HOT swings 3%; the HOT/MID/SLOW basket about 1.3%
+    first = YEAR_DAYS.index(day) + 1
+    assert rule_result.exposure[first] == pytest.approx(scale, rel=0.05)  # the rest is cash
+    assert control_result.exposure[first] > 0.99 and not control.scales  # the benchmark is never scaled
 
 
 # -- trend -------------------------------------------------------------------------------

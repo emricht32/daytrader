@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (465 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (468 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -305,6 +305,10 @@ What it says:
   line matches invested fraction (both 90%), not volatility, so it can't see this.
 - **Costs are irrelevant here** (0 vs 2 bps changes almost nothing); this is not a
   cost problem.
+- **Next (owner's choice): volatility-managed momentum, built, not yet run.**
+  `--param vol_managed=true` scales the picks to the benchmark basket's 126-session
+  volatility (never above 1), fixed in advance. `./run_vol_momentum.sh` runs it once on
+  the same universe file. If it isn't RULE BEATS there, momentum is done.
 - Known gaps, unchanged: ticker reuse and missing delisting returns. The second cuts the
   other way: the benchmark holds the losers momentum avoids, so their missing final
   drops flatter the benchmark and the true difference could be somewhat larger. It

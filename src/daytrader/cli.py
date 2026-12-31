@@ -211,6 +211,9 @@ def _daily(args: argparse.Namespace, settings: Settings) -> None:
           f"slippage {settings.paper.slippage_bps:g} bps per side, starting cash ${settings.paper.starting_cash:,.0f}")
     if getattr(config, "universe_size", 0):
         print(_universe_check(rule_strategy.cutoffs, config.universe_size, daily.load_meta(args.data)))
+    if getattr(config, "vol_managed", False) and (scales := [w for _, w in rule_strategy.scales]):
+        print(f"Vol managed     picks held at {sum(scales) / len(scales):.0%} of equity on average "
+              f"(min {min(scales):.0%}, max {max(scales):.0%}) over {len(scales)} month ends, the rest in cash")
     print(daily.format_stats("Rule", rule))
     print(daily.format_stats("Benchmark", control))
     print()
