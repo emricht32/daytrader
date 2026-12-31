@@ -1,7 +1,8 @@
-"""Historical bars from CSV: timestamp,symbol,open,high,low,close[,volume,trades,vwap].
+"""Historical bars from CSV: timestamp,symbol,open,high,low,close[,volume,trades,vwap,raw_close].
 
 Timestamps are ISO 8601 bar *start* times. Naive timestamps are treated as US/Eastern.
-``trades`` and ``vwap`` are optional: a missing column or an empty cell means unknown.
+``trades``, ``vwap`` and ``raw_close`` are optional: a missing column or an empty cell means
+unknown.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from daytrader.market import ET
 from daytrader.models import Bar
 
 REQUIRED_COLUMNS = ("timestamp", "symbol", "open", "high", "low", "close")
-COLUMNS = (*REQUIRED_COLUMNS, "volume", "trades", "vwap")
+COLUMNS = (*REQUIRED_COLUMNS, "volume", "trades", "vwap", "raw_close")
 
 
 def load_csv(path: Path) -> list[Bar]:
@@ -51,6 +52,7 @@ def save_csv(bars: Iterable[Bar], path: Path) -> int:
             writer.writerow((
                 bar.ts.isoformat(), bar.symbol, bar.open, bar.high, bar.low, bar.close, bar.volume,
                 "" if bar.trades is None else bar.trades, "" if bar.vwap is None else bar.vwap,
+                "" if bar.raw_close is None else bar.raw_close,
             ))
             count += 1
     return count
@@ -69,4 +71,5 @@ def _parse(row: dict[str, str]) -> Bar:
         volume=float(row.get("volume") or 0),
         trades=int(trades) if (trades := (row.get("trades") or "").strip()) else None,
         vwap=float(vwap) if (vwap := (row.get("vwap") or "").strip()) else None,
+        raw_close=float(raw) if (raw := (row.get("raw_close") or "").strip()) else None,
     )

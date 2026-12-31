@@ -4,6 +4,7 @@ resumable batched build, momentum's month-end top N, and the daily CLI's checks.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -51,7 +52,13 @@ def test_funds_and_odd_securities_are_out_and_fallen_stocks_stay_in():
 
 def test_a_reused_ticker_is_decided_by_its_active_listing():
     (d,) = stock_assets([asset("META", "Meta Platforms, Inc."), asset("META", "Metabolix ETF", status="inactive")])
-    assert d.kept and d.status == "active"
+    assert d.kept and d.status == "active" and d.listings == 2
+
+
+def test_a_delisted_stock_is_kept_when_an_etf_reuses_its_ticker():
+    """Audit: the active ETF won the dedup and the old common stock's history vanished."""
+    (d,) = stock_assets([asset("ABCD", "ABCD Leveraged ETF", status="active"), asset("ABCD", "ABCD Corp", status="inactive")])
+    assert d.kept and (d.name, d.listings) == ("ABCD Corp", 2)
 
 
 # -- the ever-liquid pre-filter --------------------------------------------------------------
@@ -123,7 +130,24 @@ def test_many_batch_files_merge_in_rounds(tmp_path, monkeypatch):
     build_universe(FakeBars(data), list(data), out, min_dollar_volume=50e6, meta=META, batch_size=1, progress=lambda _: None)
     assert load_csv(out) == list(iter_csv(out))  # already in day order
     assert {b.symbol for b in iter_csv(out)} == {"AAA", "BBB", "DDD", "SPY"}
-    assert not list(tmp_path.glob(".universe.merge*"))  # intermediates cleaned up
+    assert not [p for p in tmp_path.glob(".*") if p.is_file()]  # staging and merge intermediates cleaned up
+
+
+def doubled(b):
+    return replace(b, open=b.open * 2, high=b.high * 2, low=b.low * 2, close=b.close * 2, vwap=b.vwap and b.vwap * 2)
+
+
+def test_raw_closes_come_from_the_raw_fetch_and_the_manifest_checks_the_file(tmp_path):
+    out, data = tmp_path / "universe.csv", universe_data()
+    split = {s: [doubled(b) for b in bars] for s, bars in data.items()}  # as traded: a 2:1 split came later
+    summary = build_universe(FakeBars(data), list(data), out, min_dollar_volume=50e6, meta=META,
+                             fetch_raw=FakeBars(split), batch_size=2, progress=lambda _: None)
+    assert summary["raw_close"] and {b.raw_close for b in iter_csv(out)} == {20.0}
+    assert universe_module.load_meta(out)["bytes"] == out.stat().st_size
+    with out.open("a") as f:
+        f.write("AAA,truncated")  # an interrupted copy or a different file under the same name
+    with pytest.raises(ValueError, match="manifest says"):
+        universe_module.load_meta(out)
 
 
 # -- momentum's point-in-time top N -----------------------------------------------------------
@@ -169,7 +193,7 @@ def write_universe(tmp_path, *, floor=None):
     data = universe_data()
     save_csv(sorted((b for bars in data.values() for b in bars), key=lambda b: (b.ts, b.symbol)), csv)
     if floor is not None:
-        csv.with_suffix(".json").write_text(json.dumps({"min_dollar_volume": floor}))
+        csv.with_suffix(".json").write_text(json.dumps({"min_dollar_volume": floor, "raw_close": True}))
     return csv
 
 
@@ -186,6 +210,16 @@ def test_cli_daily_checks_the_universe_against_the_files_pre_filter(tmp_path, ca
     main(["daily", str(csv), "--strategy", "momentum", "--param", "universe_size=1", "--param", "min_dollar_volume=0"])
     out = capsys.readouterr().out
     assert "Universe        top 1 by 63-day median dollar volume" in out and expected in out
+
+
+def test_an_underfilled_month_and_adjusted_only_prices_are_flagged(tmp_path, capsys):
+    """Audit: underfilled months contribute no cut-off, so a later full month certified them."""
+    csv = write_universe(tmp_path)
+    csv.with_suffix(".json").write_text(json.dumps({"min_dollar_volume": 50e6}))  # no raw_close
+    main(["daily", str(csv), "--strategy", "momentum", "--param", "universe_size=4", "--param", "min_dollar_volume=0"])  # DDD delists: 3 left
+    out = capsys.readouterr().out
+    assert "investable month end(s) had fewer than 4 eligible stocks" in out
+    assert "no as-traded closes in the file" in out
 
 
 def test_cli_daily_reports_how_much_vol_managed_momentum_held(tmp_path, capsys):
@@ -210,8 +244,8 @@ def test_cli_universe_builds_the_file_and_saves_every_filter_decision(tmp_path, 
     monkeypatch.setattr(alpaca, "fetch_assets", lambda credentials, **_: assets)
 
     def fake_fetch(credentials, symbols, *, start, end, feed, adjustment, timeframe, on_bad_bar):
-        assert timeframe == "1Day" and adjustment == "all"
-        return sorted((b for s in symbols for b in data.get(s, [])), key=lambda b: (b.ts, b.symbol))
+        assert timeframe == "1Day" and adjustment in ("all", "raw")
+        return sorted((doubled(b) if adjustment == "raw" else b for s in symbols for b in data.get(s, [])), key=lambda b: (b.ts, b.symbol))
 
     monkeypatch.setattr(alpaca, "fetch_bars", fake_fetch)
     out = tmp_path / "data" / "u.csv"
@@ -221,4 +255,6 @@ def test_cli_universe_builds_the_file_and_saves_every_filter_decision(tmp_path, 
     assert "QQQ,Invesco QQQ Trust,\"Series 1\"" not in out.with_suffix(".assets.csv").read_text()
     assert "name: Invesco QQQ" in out.with_suffix(".assets.csv").read_text()
     assert {b.symbol for b in iter_csv(out)} == {"AAA", "BBB", "DDD", "SPY"}
+    assert {b.raw_close for b in iter_csv(out)} == {20.0}  # the price floor's as-traded close
+    assert out.with_suffix(".assets.csv").read_text().splitlines()[0].endswith(",listings")
 

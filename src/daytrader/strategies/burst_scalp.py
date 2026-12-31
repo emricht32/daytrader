@@ -44,6 +44,7 @@ from daytrader.strategies.universe import DailyLiquidity
 LOOKBACK = 20  # sessions, for the liquidity filter
 BASELINE_BARS = 15  # the minutes before a signal bar that set its normal volume
 FIRST_SIGNAL = time(9, 45)  # the first signal bar STARTS here (09:30-09:44 is its baseline)
+EPS = 1e-9  # percent: absorbs float error at a threshold, far below any real price step
 LAST_SIGNAL = time(11, 30)  # the last signal bar ENDS here
 
 
@@ -116,16 +117,17 @@ class BurstScalp:
             return None
         bar_return = (bar.close / bar.open - 1) * 100
         risk = (bar.close - bar.low) / bar.close * 100
-        if bar_return < c.min_bar_return_pct or bar_return <= 0 or risk < c.min_risk_pct:
+        # EPS: 100 -> 100.10 is exactly the 0.1% gate, but computes as 0.09999...
+        if bar_return < c.min_bar_return_pct - EPS or bar_return <= 0 or risk < c.min_risk_pct - EPS:
             return None
         vwap = self._session_vwap(bar.symbol)
         if vwap is None or bar.close <= vwap:
             return None
+        recent = self._recent[bar.symbol]
+        if len(recent) < BASELINE_BARS or recent[0].ts != bar.ts - timedelta(minutes=BASELINE_BARS):
+            return None  # not the 15 consecutive minutes just before; checked in BOTH arms (same eligibility)
         note = "no burst filter"
         if c.burst_filter:
-            recent = self._recent[bar.symbol]
-            if len(recent) < BASELINE_BARS or recent[0].ts != bar.ts - timedelta(minutes=BASELINE_BARS):
-                return None  # not the 15 consecutive minutes just before: no baseline
             average = sum(b.volume for b in recent) / BASELINE_BARS
             if average <= 0 or (relative := bar.volume / average) < c.min_relative_volume:
                 return None

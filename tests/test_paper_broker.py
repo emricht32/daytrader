@@ -139,3 +139,35 @@ def test_rejects_duplicate_symbol_and_zero_qty():
         broker.submit_bracket(long_order())
     with pytest.raises(ValueError):
         broker.submit_bracket(BracketOrder("NEW", Side.LONG, 0, stop=9, target=12))
+
+
+@pytest.mark.parametrize(
+    ("side", "bar", "stop", "target", "pnl"),
+    [
+        # the audit's case: filled at the 100.35 limit on the way down to 100.32, closed at 101.10
+        (Side.LONG, (101.00, 101.20, 100.32, 101.10), 99.80, 100.90, 62 * 0.55),
+        (Side.SHORT, (99.00, 99.68, 98.80, 98.90), 100.20, 99.10, 62 * 0.55),  # the mirror image
+    ],
+)
+def test_a_target_the_close_proves_was_crossed_after_an_inside_bar_fill_is_taken(side, bar, stop, target, pnl):
+    limit = 100.35 if side is Side.LONG else 99.65
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(BracketOrder("TEST", side, 62, stop=stop, target=target, limit=limit))
+    broker.process_bar(make_bar("10:00", *bar))
+    (trade,) = broker.drain_closed_trades()
+    assert (trade.entry_price, trade.exit_price, trade.exit_reason) == (limit, target, "target")
+    assert trade.pnl == pytest.approx(pnl)
+
+
+def test_an_inside_bar_fill_keeps_the_conservative_rules_when_the_close_proves_nothing():
+    broker = PaperBroker(NO_SLIP)
+    # the high went through the target but the close is back below it: the high may have come first
+    broker.submit_bracket(BracketOrder("TEST", Side.LONG, 10, stop=99.80, target=100.90, limit=100.35))
+    broker.process_bar(make_bar("10:00", 101.00, 101.20, 100.32, 100.60))
+    assert broker.drain_closed_trades() == [] and broker.account().open_symbols == {"TEST"}
+    # a stop touched in the same bar wins even when the close is through the target
+    broker = PaperBroker(NO_SLIP)
+    broker.submit_bracket(BracketOrder("TEST", Side.LONG, 10, stop=99.80, target=100.90, limit=100.35))
+    broker.process_bar(make_bar("10:00", 101.00, 101.20, 99.70, 101.10))
+    (trade,) = broker.drain_closed_trades()
+    assert trade.exit_reason == "stop"

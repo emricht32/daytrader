@@ -98,10 +98,18 @@ def test_a_close_below_session_vwap_is_not_bought():
     assert picked(BurstScalpConfig(), bars) == []
 
 
-def test_the_baseline_must_be_the_15_minutes_just_before():
+def test_the_baseline_must_be_the_15_minutes_just_before_in_both_arms():
+    """Audit: without 09:52 the rule dropped the 10:00 bar and the benchmark still traded
+    it, so the two arms traded different eligible sets."""
     bars = history("AAA") + session("AAA", bursts=[burst("AAA", "10:00")], skip=("09:52",))
-    assert picked(BurstScalpConfig(), bars) == []
-    assert picked(BENCHMARK, bars) == [("10:00", "AAA")]  # the benchmark doesn't need it
+    assert picked(BurstScalpConfig(), bars) == [] and picked(BENCHMARK, bars) == []
+
+
+def test_a_move_of_exactly_the_minimum_passes_the_inclusive_gate():
+    """Audit: 100 -> 100.10 is 0.1% but computes as 0.0999...%, and was rejected."""
+    exact = burst("AAA", "10:00", close=100.10, low=99.8)
+    assert (100.10 / 100.0 - 1) * 100 < 0.1  # the float error the gate must absorb
+    assert picked(BurstScalpConfig(), history("AAA") + session("AAA", bursts=[exact])) == [("10:00", "AAA")]
 
 
 def test_window_edges():

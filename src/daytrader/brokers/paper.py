@@ -126,8 +126,8 @@ class PaperBroker:
             return
         if _exit_due(position, bar.ts):  # the resting stop fires first if the open gaps through it
             hit = _stop_gap(position, bar) or (bar.open, position.exit_requested, True)
-        elif opened_inside_bar:
-            hit = _stop_hit(position, bar)
+        elif opened_inside_bar:  # the high/low may have come before the fill: only the close is known to be after
+            hit = _stop_hit(position, bar) or _target_after_fill(position, bar)
         else:
             hit = _exit_hit(position, bar)
         if hit is None:
@@ -215,6 +215,15 @@ def _exit_hit(position: Position, bar: Bar) -> tuple[float, str, bool] | None:
     if (hit := _stop_hit(position, bar)) is not None:
         return hit
     if _through(favorable, position.target, sign):
+        return position.target, "target", False
+    return None
+
+
+def _target_after_fill(position: Position, bar: Bar) -> tuple[float, str, bool] | None:
+    """The target, for a position opened inside this bar whose close is through it: the close
+    is the bar's last trade, so price crossed the target after the fill (an untouched stop is
+    checked first). A high or low through the target alone proves nothing: it may be earlier."""
+    if _through(bar.close, position.target, position.side.sign):
         return position.target, "target", False
     return None
 

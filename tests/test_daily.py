@@ -163,13 +163,46 @@ def test_12_1_momentum_ranks_by_the_return_that_skips_the_last_month():
     assert strategy.target(YEAR_DAYS[YEAR_DAYS.index(day) - 1], h) is None  # not a month end
 
 
-def test_momentum_holds_its_picks_and_does_not_retrade_an_unchanged_target():
+def test_momentum_rebalances_its_picks_back_to_equal_weight_every_month_end():
+    """Audit: a repeated target was a no-op, so the 'monthly equal weight' benchmark drifted."""
     bars = sorted(universe(), key=lambda b: (b.ts, b.symbol))
     result = simulate(Momentum(MomentumConfig(top_n=2)), bars, starting_cash=100_000, slippage_bps=0)
-    first = next(i for i, d in enumerate(YEAR_DAYS) if i >= 252 and month_end(d)) + 1
+    ends = [i + 1 for i, d in enumerate(YEAR_DAYS[:-1]) if i >= 252 and month_end(d)]
     traded = [i for i, t in enumerate(result.turnover) if t > 0]
-    assert traded == [first]  # the same two leaders every month: bought once, never churned
-    assert result.trades == 2 and result.exposure[first] > 0.99
+    assert traded == ends and len(ends) > 1  # the same two leaders, re-weighted each month
+    assert result.turnover[ends[1]] < 0.05  # only the drift trades: AAA grows faster than BBB
+
+
+def test_a_repeated_50_50_instruction_trades_the_drift_back():
+    """The audit's case: A doubles, B stays flat; the next instruction must bring both back
+    to half. Then A halves: $11,250 rebalanced vs $10,000 drifted (zero costs)."""
+    d = sessions(date(2026, 3, 2), 4)
+    a = [bar("A", d[0], 100), bar("A", d[1], 200, open_=100), bar("A", d[2], 200), bar("A", d[3], 100, open_=200)]
+    bars = sorted(a + [bar("B", day, 100) for day in d], key=lambda b: (b.ts, b.symbol))
+    half = {"A": 0.5, "B": 0.5}
+    result = simulate(Fixed({d[0]: half, d[2]: half}), bars, starting_cash=10_000, slippage_bps=0)
+    assert result.final_equity == pytest.approx(11_250)
+    assert result.rebalances == 2
+
+
+def test_an_exit_without_an_open_is_retried_not_forgotten():
+    """The audit's case: one share bought at $100, then 'go to cash' on a day the holding has
+    no bar, repeated; the old code marked it done and rode the share down to $50."""
+    d = sessions(date(2026, 3, 2), 5)
+    bars = [bar("AAA", d[0], 100), bar("AAA", d[1], 100), bar("ZZZ", d[2], 10),  # no AAA bar on d[2]
+            bar("AAA", d[3], 100), bar("AAA", d[4], 50)]
+    plan = {d[0]: {"AAA": 1.0}, d[1]: {}, d[2]: {}}
+    result = simulate(Fixed(plan), bars, starting_cash=100, slippage_bps=0)
+    assert result.final_equity == pytest.approx(100)  # sold at d[3]'s open, the first one it had
+    assert result.unfilled == () and result.stale == ()
+
+
+def test_an_instruction_that_never_finds_an_open_is_reported():
+    d = sessions(date(2026, 3, 2), 4)
+    bars = [bar("AAA", d[0], 100), bar("AAA", d[1], 100), bar("ZZZ", d[2], 10), bar("ZZZ", d[3], 10)]
+    result = simulate(Fixed({d[0]: {"AAA": 1.0}, d[1]: {}}), bars, starting_cash=100, slippage_bps=0)
+    assert result.unfilled == ("AAA",)  # the sale never happened
+    assert result.stale == (("AAA", d[1]),)  # and it's still marked at d[1]'s close
 
 
 def oscillating(symbol: str, swing: float, *, drift: float = 0.0, days=YEAR_DAYS) -> list[Bar]:
@@ -211,7 +244,26 @@ def test_vol_managed_momentum_scales_its_picks_to_the_benchmark_baskets_volatili
     expected = statistics.stdev([(a + 3 * b) / 4 for a, b in zip(late, lo, strict=True)]) / statistics.stdev(late)
     assert strategy.vol_scale(["LATE"], ["LATE", "LO0", "LO1", "LO2"], h) == pytest.approx(expected)
     short = history_of(oscillating("NEW", 0.02, days=YEAR_DAYS[:100]))
-    assert strategy.vol_scale(["NEW"], ["NEW"], short) == 1.0  # can't measure 126 sessions: unscaled
+    assert strategy.vol_scale(["NEW"], ["NEW"], short) is None  # can't measure 126 sessions
+
+
+def test_a_missing_close_never_raises_the_vol_managed_allocation():
+    """The audit's case: one volatile pick, two flat basket members, so the pick gets a
+    third. Remove one of its closes 80 sessions ago (momentum endpoints intact): it went to
+    100%. Now the month is unmeasured and keeps last month's scale, or holds nothing."""
+    day = next(d for d in YEAR_DAYS[253:] if month_end(d))
+    days = YEAR_DAYS[: YEAR_DAYS.index(day) + 1]
+    hot = oscillating("HOT", 0.05, drift=0.003, days=days)
+    flat = [b for i in range(2) for b in oscillating(f"FLAT{i}", 0.0, days=days)]
+    config = MomentumConfig(top_n=1, vol_managed=True, min_dollar_volume=0)
+    complete = Momentum(config)
+    assert complete.target(day, history_of(hot, flat)) == {"HOT": pytest.approx(1 / 3)}
+    gap = history_of([b for b in hot if b.ts.date() != days[-80]], flat)
+    cold = Momentum(config)
+    assert cold.target(day, gap) == {"HOT": 0.0} and cold.vol_fallbacks == [day]
+    warm = Momentum(config)
+    warm._last_scale = 0.25  # last month measured a quarter
+    assert warm.target(day, gap) == {"HOT": 0.25}
 
 
 def test_vol_managed_rule_holds_cash_and_its_benchmark_does_not():
@@ -250,6 +302,37 @@ def test_the_trend_filter_exits_below_the_200_day_average_and_its_benchmark_hold
     assert 210 < next(i for i in range(entry, 300) if rule.exposure[i] == 0) < 225  # sold early in the slide
     assert control.exposure[-1] > 0.99 and rule.exposure[-1] == 0  # flat SPY never recrosses its average
     assert stats(rule).total_pct > stats(control).total_pct and stats(rule).max_drawdown_pct > stats(control).max_drawdown_pct
+    assert (rule.trades, control.trades) == (2, 1)  # in, out; and the benchmark buys once: holding is not churn
+
+
+def test_one_missing_spy_close_costs_one_day_not_two_hundred():
+    """Audit: a single gap made the 200-day average unavailable for 200 signal days, and
+    'no signal' kept the position through the slide."""
+    spy = [b for i, b in enumerate(spy_path()) if i != 205]  # a gap just before the slide
+    bars = sorted(spy + [bar("OTHER", d, 10) for d in YEAR_DAYS], key=lambda b: (b.ts, b.symbol))
+    strategy = Trend(TrendConfig())
+    result = simulate(strategy, bars, starting_cash=100_000, slippage_bps=0)
+    assert strategy.missing == [YEAR_DAYS[205]]  # that day is held, and counted as missing input
+    assert 210 < next(i for i in range(200, len(result.exposure)) if result.exposure[i] == 0) < 225
+
+
+def test_two_bars_for_one_symbol_on_one_day_are_rejected():
+    """Audit: minute bars fed as daily kept the 09:30 bar ($100) and dropped the 15:59 one ($50)."""
+    d = date(2026, 3, 2)
+    minute = [Bar("AAA", et(d, time(9, 30)), 100, 100, 100, 100, 1), Bar("AAA", et(d, time(15, 59)), 50, 50, 50, 50, 1)]
+    with pytest.raises(ValueError, match="two bars for AAA"):
+        simulate(Fixed({}), minute)
+
+
+def test_the_price_floor_uses_the_as_traded_close():
+    """Audit: a later 2:1 split turns an $8 stock into a $4 adjusted price, under the $5
+    floor, though its dollar volume ($80M) is unchanged."""
+    split = [replace(b, raw_close=b.close * 2) for b in trending("SPLIT", 0.0, start=4.0, volume=20_000_000)]
+    h = history_of(split)
+    day = YEAR_DAYS[-1]
+    assert h.traded_price("SPLIT") > 5 > h.close_ago("SPLIT", 0)
+    assert Momentum(MomentumConfig()).universe(day, h) == ["SPLIT"]
+    assert Momentum(MomentumConfig()).universe(day, history_of([replace(b, raw_close=None) for b in split])) == []
 
 
 # -- comparison and CLI -------------------------------------------------------------------
@@ -279,6 +362,14 @@ def test_the_comparison_needs_a_year_and_all_three_intervals():
     assert "scaled x2.00" in levered and "NO EVIDENCE" in levered
     with pytest.raises(ValueError, match="same days"):
         compare_daily(result(market), result(market, days=[date(2021, 1, 1) + timedelta(days=i) for i in range(500)]))
+
+
+def test_arms_that_never_invested_are_not_compared():
+    """Audit: 252 sessions without SPY, zero fills in both arms, and the verdict was NO EVIDENCE."""
+    idle = result([0.0] * 300, exposure=0.0)
+    assert "NOT ENOUGH DATA: the rule never invested" in compare_daily(idle, idle)
+    text = compare_daily(result([0.0001] * 300), idle)
+    assert "NOT ENOUGH DATA: the benchmark never invested" in text and "Same exposure   unavailable" in text
 
 
 def test_cli_daily_prints_both_arms_and_the_paired_verdict(tmp_path, capsys):

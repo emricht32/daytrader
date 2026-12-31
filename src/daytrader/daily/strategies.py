@@ -32,6 +32,7 @@ from daytrader.daily.portfolio import DailyStrategy, History
 from daytrader.market import is_trading_day
 
 YEAR, MONTH, QUARTER, HALF_YEAR = 252, 21, 63, 126
+MIN_BASKET_COVERAGE = 0.9  # share of the benchmark basket with 127 closes for its volatility to count
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,25 +76,43 @@ class Momentum:
         # lowest one says how far down a pre-filtered file must reach (see daily.universe)
         self.cutoffs: list[tuple[date, float]] = []
         self.scales: list[tuple[date, float]] = []  # (month end, fraction of equity in the picks)
+        self.vol_fallbacks: list[date] = []  # month ends whose volatility couldn't be measured
+        self.underfilled: list[date] = []  # investable month ends with fewer than universe_size members
+        self._last_scale: float | None = None
 
     def target(self, day: date, history: History) -> dict[str, float] | None:
         if not month_end(day):
             return None
-        scores = {s: score for s in self.universe(day, history) if (score := self.score(s, history)) is not None}
+        members = self.universe(day, history)
+        scores = {s: score for s in members if (score := self.score(s, history)) is not None}
+        if self.config.universe_size and scores and len(members) < self.config.universe_size:
+            self.underfilled.append(day)  # a pre-filtered file may be missing who belonged here
         if self.config.benchmark:
             return {s: 1 / len(scores) for s in sorted(scores)}
         chosen = sorted(scores, key=lambda s: (-scores[s], s))[: self.config.top_n]
-        scale = self.vol_scale(chosen, sorted(scores), history) if self.config.vol_managed and chosen else 1.0
-        if chosen:
-            self.scales.append((day, scale))
+        if not chosen:
+            return {}
+        scale = 1.0
+        if self.config.vol_managed:
+            measured = self.vol_scale(chosen, sorted(scores), history)
+            if measured is None:  # never MORE risk for lack of an estimate: last month's scale, or none
+                self.vol_fallbacks.append(day)
+                scale = self._last_scale if self._last_scale is not None else 0.0
+            else:
+                scale = self._last_scale = measured
+        self.scales.append((day, scale))
         return {s: scale / len(chosen) for s in chosen}
 
-    def vol_scale(self, picks: list[str], basket: list[str], history: History) -> float:
+    def vol_scale(self, picks: list[str], basket: list[str], history: History) -> float | None:
         """min(1, vol of the equal-weight basket / vol of the equal-weight picks), both over
-        the last 126 sessions' close-to-close returns. 1 when either can't be measured."""
-        picks_vol, basket_vol = _basket_vol(picks, history), _basket_vol(basket, history)
-        if not picks_vol or basket_vol is None:
-            return 1.0
+        the last 126 sessions' close-to-close returns. None (unmeasured) unless every pick
+        and at least 90% of the basket have all 127 closes: a gap must not raise the risk."""
+        picks_vol, picks_measured = _basket_vol(picks, history)
+        basket_vol, basket_measured = _basket_vol(basket, history)
+        if picks_measured < len(picks) or basket_measured < MIN_BASKET_COVERAGE * len(basket):
+            return None
+        if picks_vol == 0:
+            return 1.0  # flat picks: nothing to scale down
         return min(1.0, basket_vol / picks_vol)
 
     def universe(self, day: date, history: History) -> list[str]:
@@ -102,8 +121,8 @@ class Momentum:
         c = self.config
         liquid = {}
         for symbol in history.symbols:
-            close = history.close_ago(symbol, 0)
-            if symbol in c.ignored_symbols or close is None or close < c.min_price:
+            price = history.traded_price(symbol)  # as traded: a later split mustn't push it under the floor
+            if symbol in c.ignored_symbols or price is None or price < c.min_price:
                 continue
             dollars = history.median_dollar_volume(symbol, QUARTER)
             if dollars is not None and dollars >= c.min_dollar_volume:
@@ -121,27 +140,38 @@ class Momentum:
         return None if recent is None or old is None else recent / old - 1
 
 
-def _basket_vol(symbols: list[str], history: History) -> float | None:
-    """Standard deviation of an equal-weight basket's daily returns over the last 126
-    sessions (rebalanced daily, members with a gap left out), None if no member has them."""
+def _basket_vol(symbols: list[str], history: History) -> tuple[float, int]:
+    """(standard deviation of an equal-weight basket's daily returns over the last 126
+    sessions, rebalanced daily, from the members with all 127 closes; how many had them)."""
     series = [c for s in symbols if (c := history.closes(s, HALF_YEAR + 1)) is not None]
     if not series:
-        return None
+        return 0.0, 0
     daily = [statistics.fmean(c[i] / c[i - 1] - 1 for c in series) for i in range(1, HALF_YEAR + 1)]
-    return statistics.stdev(daily)
+    return statistics.stdev(daily), len(series)
 
 
 class Trend:
+    """Instructs a trade only when the signal changes: holding SPY needs no daily rebalance."""
+
     def __init__(self, config: TrendConfig) -> None:
         self.config = config
+        self._last: dict[str, float] | None = None
+        self.missing: list[date] = []  # days with history but no usable SPY input: held, not decided
 
     def target(self, day: date, history: History) -> dict[str, float] | None:
-        closes = history.closes(self.config.symbol, self.config.sma_days)
+        # the last 200 closes that exist within 220 sessions: one missing close costs one
+        # session of reach, not 200 days of frozen decisions
+        within = self.config.sma_days + self.config.sma_days // 10
+        closes = history.recent_closes(self.config.symbol, self.config.sma_days, within=within)
         if closes is None:
-            return None  # not warm yet, or a missing day in the window: keep what we hold
-        if self.config.benchmark or closes[-1] > statistics.fmean(closes):
-            return {self.config.symbol: 1.0}
-        return {}
+            if len(history.days) >= self.config.sma_days:
+                self.missing.append(day)  # warm enough, but SPY's input is missing: not a cash decision
+            return None
+        want = {self.config.symbol: 1.0} if self.config.benchmark or closes[-1] > statistics.fmean(closes) else {}
+        if want == self._last:
+            return None
+        self._last = want
+        return want
 
 
 DAILY_STRATEGIES: dict[str, tuple[type, type]] = {

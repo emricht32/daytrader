@@ -1,9 +1,9 @@
-# Handoff: research strategies (state after the six-strategy review response, 2026-12-30)
+# Handoff: research strategies (state after the math and logic audit response, 2026-12-30)
 
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (468 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (493 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -27,11 +27,17 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 
 ## 2. Where things stand
 
+**Every result below predates the math and logic audit fixes (section 2.6) and must be
+rerun before it is quoted again.** The fixes change fills (daily rebalances, outstanding
+exits, inside-bar targets), inputs (as-traded price floor, reused tickers, missing data)
+and the verdict statistics (t intervals, 10+ blocks, capital-time exposure refit per
+resample, CONFLICTING). Numbers in this section are the old ones, kept as history.
+
 | Item | State |
 |---|---|
 | Plain ORB (`orb`, the original) | **NO-GO**, re-run on the fixed engine (section 2.1): 5 symbols PF 0.91, 100 symbols PF 0.83. Both are PDT-capped (see the note there). |
 | Strategy 1 `spy_momentum` | **NO-GO** (section 2.1). The rule doesn't beat its every-day benchmark. Treat it as dead. |
-| Strategy 2 `rvol_orb` | **NO-GO** (section 2.1), PF 1.11 vs 1.00 for its benchmark on 100 names chosen today. The best candidate: **replicate once with `--paired`** on an untouched range, don't tune. |
+| Strategy 2 `rvol_orb` | **Front-runner; NO EVIDENCE by the verdict rule, but it held up out of sample** (section 2.1). Untouched 2021-2024, frozen, 2 bps: +21.15% vs -16.28%, PF 1.18, 1,444 trades; daily diff +3.48 bps [-0.47, +7.42], blocks [-0.64, +7.59], same exposure +2.19 [+0.28, +4.11]. The only rule whose out-of-sample edge is no smaller than in sample. |
 | Strategy 3 `slot_momentum` | **NO-GO** (section 2.1): PF 0.79 vs 0.75 for its benchmark, both about -16.7%. Gross is about zero and costs are the loss. Treat it as dead. |
 | Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
@@ -170,6 +176,52 @@ same exposure +0.59 bps [-2.74, +3.93]. **NO EVIDENCE.** In sample the daily dif
 there's nothing to tune on 2021-2024 without spending the untouched range. That range is
 still unseen by every other rule, so S2 (frozen) can be judged on it once.
 
+**Out of sample: S2, frozen, on 2021-2024 (owner's run, 2026-12-30).** `configs/rvol_orb.toml`
+unchanged, 2 bps, `--paired`, `data/stocks101_2021_2024.db` (split-adjusted, so the $5
+floor stays as in the 2025-2026 runs), run once.
+
+| 2021-2024 | Return | Trades | PF | Invested | Turnover | Closed-trade DD |
+|---|---|---|---|---|---|---|
+| S2 rule | +21.15% | 1,444 | 1.18 | 651/1,005 | 0.14x/day | 7.10% |
+| Benchmark (`volume_filter=false`) | -16.28% | 9,824 | 0.97 | 985/1,005 | 0.94x/day | 32.53% |
+
+Paired: daily diff +3.48 bps (t 1.73) [-0.47, +7.42]; 5-day blocks [-0.64, +7.59]; same
+exposure (benchmark x0.15) +2.19 bps [+0.28, +4.11]. **NO EVIDENCE** by the rule set in
+advance: two of the three intervals include zero, narrowly.
+
+Unlike A, it didn't shrink. In sample (2025-2026, slip 0-1) the same-exposure difference
+was about +1.4 bps/day [-1.4, +4.3]; out of sample, at higher costs, +2.19 [+0.28, +4.11].
+PF 1.11-1.15 in sample, 1.18 out. The same-exposure line is the cost-fair one here: it
+scales the benchmark's trading (and so its costs) to the rule's. Caveats: absolute return
+is small (about 5% a year on $25k, flat overnight, invested on 65% of days, PDT off), and
+the 100 names are still a 2026 list.
+
+**Paper trading S2: built.** `paper` now warms the strategy on the 50 sessions before today
+from the live feed (cached in `data/warmup/`), so S2 trades from its first live day;
+`./run_paper_s2.sh` runs the frozen config on the same names plus SPY. SIP live data
+(Alpaca's paid plan) is what was backtested; on the free IEX feed the volume rules see a
+few percent of the tape, so an IEX run tests the plumbing, not the strategy. Untested
+against a live Alpaca stream from this repo.
+
+**Cost stress: S2 at 5 bps per side on 2021-2024 (owner's run).** Same frozen rule, same data.
+
+| 2021-2024 | 2 bps | 5 bps |
+|---|---|---|
+| S2 rule | +21.15%, PF 1.18, $3.66/trade | +11.48%, PF 1.10, $1.99/trade |
+| Benchmark | -16.28%, PF 0.97 | -48.50%, PF 0.88 |
+| Daily diff, 95% | +3.48 [-0.47, +7.42] | +7.48 [+3.54, +11.42] |
+| Same exposure, 95% | +2.19 [+0.28, +4.11] | +2.08 [+0.17, +4.00] |
+| Verdict | NO EVIDENCE | RULE BEATS BENCHMARK |
+
+**The 5 bps RULE BEATS is not a pass.** Higher costs hurt the benchmark (0.93x turnover a
+day) about seven times as much as the rule (0.14x), so the plain daily difference grows
+with costs whatever the signal does. The cost-fair line, the benchmark scaled to the
+rule's trading, barely moves (+2.19 to +2.08 bps). The judgment stays the 2 bps run,
+fixed in advance: NO EVIDENCE, narrowly. What the stress run does show: S2 survives
+5 bps, losing about $0.56 a trade per extra bp per side, so it breaks even near 8-9 bps
+per side (inference, linear in costs). A paired verdict compares arms with very
+different turnover; read its daily line together with the exposure-matched one.
+
 Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
 reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).
 
@@ -296,9 +348,11 @@ belonged.
 | 2016-2026, 0 bps | +767.47% | +242.32% | 40.9% / 20.4% | 0.69 / 0.66 | -63.1% / -34.1% | +5.90 [-0.75, +12.54] | NO EVIDENCE |
 
 What it says:
-- **The hindsight list made the edge.** On the 2026 list momentum beat its benchmark
-  (+8.05 bps/day, significant); on a point-in-time universe it doesn't, in the full
-  period or either half.
+- **The hindsight list likely made the edge (not tested).** On the 2026 list momentum
+  beat its benchmark (+8.05 bps/day, significant); on a point-in-time universe it
+  doesn't, in the full period or either half. A significant result in one universe and a
+  nonsignificant one in another is not itself a test of their difference (the audit's
+  point); the intervals overlap. The volatility evidence below points the same way.
 - **The extra return is extra risk.** The rule runs at twice the benchmark's volatility,
   with a -63% drawdown, for the same Sharpe. Ten concentrated, high-beta names earn
   more in a rising market and lose more in a falling one. The paired "same exposure"
@@ -331,6 +385,43 @@ What it says:
   other way: the benchmark holds the losers momentum avoids, so their missing final
   drops flatter the benchmark and the true difference could be somewhat larger. It
   wouldn't change the volatility point. Not measured.
+
+### 2.6 Response to the math and logic audit (`HANDOFF_MATH_LOGIC_AUDIT.md`)
+
+Fixed in the audit's order: fills and rebalances, then missing data and the universe, then
+the statistics. Each example from the audit is a regression test.
+
+| Finding | What changed | Tests |
+|---|---|---|
+| Unfilled exit treated as completed | `daily.simulate` keeps an instruction's untraded part outstanding (per symbol) and retries it at the symbol's next open until a new instruction replaces it. `DailyResult.unfilled` (never executed) and `stale` (held at an old close at the end) are printed as a WARNING. | `test_an_exit_without_an_open_is_retried_not_forgotten`, `test_an_instruction_that_never_finds_an_open_is_reported` |
+| Monthly benchmark not rebalanced on a repeated target | A non-None target is an explicit rebalance even if the weights are unchanged; None means hold. Momentum instructs every month end; trend only when its signal changes (no churn). | `test_a_repeated_50_50_instruction_trades_the_drift_back` ($100 vs $112.50), `test_momentum_rebalances_its_picks_back_to_equal_weight_every_month_end`, trend `(2, 1)` trades |
+| Missing volatility raised the allocation | `vol_scale` is None unless every pick and 90% of the basket have all 127 closes; then last month's scale is kept (cash if none). `daily` counts those months and says they are not risk-matched. | `test_a_missing_close_never_raises_the_vol_managed_allocation` |
+| Burst: provable post-fill target ignored | `PaperBroker`: an entry filled inside a bar exits at its target on that bar when the close is through the target and the stop wasn't touched (long and short). A high through the target alone still proves nothing. Affects every limit-entry config, not just D. | `test_a_target_the_close_proves_was_crossed_after_an_inside_bar_fill_is_taken` (the audit's -$22.94 -> +$34.10), `test_an_inside_bar_fill_keeps_the_conservative_rules_when_the_close_proves_nothing` |
+| No exposure to match; intraday matched turnover | A zero-exposure arm gives "match unavailable" and NOT ENOUGH DATA ("never invested"), never a scale of 0. Intraday exposure is capital-time (notional x share of the session held), not entry turnover. | `test_verdict_needs_enough_days_and_complete_data`, `test_exposure_is_capital_time_not_entry_turnover`, `test_arms_that_never_invested_are_not_compared` |
+| Too much precision from too few blocks | Student t intervals (table to 30 df, Cornish-Fisher beyond); a trailing partial block counts (half a block or more on its own, else merged); fewer than 10 blocks is NOT ENOUGH DATA. Shared by intraday (5-day) and daily (21-day) in `paired.difference`. | `test_too_few_blocks_and_a_trailing_partial_block` ([-2.55, +16.55]), `test_persistent_weekly_differences_widen_the_blocked_interval` |
+| Scale fitted on the same sample | The same-exposure interval resamples whole blocks (2,000, fixed seed) and refits the scale in each; percentile interval. | `test_the_exposure_scale_is_refit_in_each_resample` |
+| 100-trade gate counted out-of-window trades; direction conflicts called "no evidence" | `Arm.trades` counts trades opened on compared days. Intervals entirely on opposite sides of zero are CONFLICTING. | `test_the_trade_gate_counts_only_trades_on_the_compared_days`, `test_cli_against_compares_two_variants_directly` (now CONFLICTING) |
+| Underfilled months certified by a later full month | `Momentum.underfilled` records investable month ends with fewer than N members; the `Universe` line warns. | `test_an_underfilled_month_and_adjusted_only_prices_are_flagged` |
+| Adjusted price under the $5 floor; ticker dedup | `universe` fetches unadjusted bars too and stores `raw_close` (plan format 2); the floor uses the as-traded close. A reused ticker is kept if any listing is a stock; `listings` column in `assets.csv`. Histories under one ticker still can't be split (no listing dates). | `test_the_price_floor_uses_the_as_traded_close`, `test_a_delisted_stock_is_kept_when_an_etf_reuses_its_ticker`, `test_raw_closes_come_from_the_raw_fetch_and_the_manifest_checks_the_file` |
+| Missing SPY close froze the 200-day SMA; no-SPY gave NO EVIDENCE | Trend averages the last 200 closes within 220 sessions; days without a usable average are held and counted (WARNING). Never-invested arms: NOT ENOUGH DATA. | `test_one_missing_spy_close_costs_one_day_not_two_hundred`, `test_arms_that_never_invested_are_not_compared` |
+| Duplicate symbol-days kept silently | Two bars for one symbol on one day is an error ("minute bars?"). | `test_two_bars_for_one_symbol_on_one_day_are_rejected` |
+| Warm-up cache leaked constituents | `paper` replays only the current symbols from the cache (`feeds.warmup.replay`). | `test_a_reduced_list_replays_like_a_cold_cache_of_that_list` |
+| Burst arms' eligibility; inclusive gate rounding | The 15-bar baseline check applies to both arms; gates compare with a 1e-9 tolerance. | `test_the_baseline_must_be_the_15_minutes_just_before_in_both_arms`, `test_a_move_of_exactly_the_minimum_passes_the_inclusive_gate` |
+| Universe published in place; script trusted any nonempty file | Staged `.NAME.tmp` renamed into place; the json manifest (with the CSV's byte size, checked by `load_meta`) written last. `run_universe.sh` rebuilds unless the manifest exists with `"raw_close": true`. | `test_raw_closes_come_from_the_raw_fetch_and_the_manifest_checks_the_file` |
+
+Not changed: no volatility-matched interval for daily strategies (the same-exposure line
+still matches invested fraction); reused tickers still join two histories when Alpaca
+lists both; delisting returns still missing. No parameter was tuned.
+
+**Rerun list (fix order step 4), each from the same immutable inputs for both arms:**
+1. `./run_universe.sh`: rebuilds the universe (format 2, as-traded closes), then plain
+   momentum full/halves/0 bps. Check the `Universe` line and that no WARNING is printed.
+2. `./run_vol_momentum.sh`: vol-managed momentum on the rebuilt file.
+3. `./run_daily.sh`: hindsight momentum and trend (rebalancing and trend inputs changed).
+4. S2 2021-2024 `--paired` at 2 bps (and the 5 bps stress): the inside-bar target, the
+   capital-time exposure and the new intervals all apply. This is the one that matters.
+5. `run_research.sh` / `run_ab.sh` for S1, S3, A, B, D only if a verdict is to be
+   quoted again; they were dead on gross edge, which these fixes don't create.
 
 ## 3. What the engine gives a strategy
 

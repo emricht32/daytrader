@@ -30,6 +30,7 @@ from daytrader.strategies import benchmark_switch
 from daytrader.walkforward import WARMUP_DAYS, format_walk_forward, parse_grid, walk_forward
 
 PAPER_JOURNAL = Path("data/paper.db")
+WARMUP_DIR = Path("data/warmup")
 DATA_HELP = "bars: a .csv (loaded into memory) or a .db bar store from fetch (streamed from disk)"
 PAIRED_HELP = "also run the strategy's benchmark on the same days and compare daily net returns"
 log = logging.getLogger(__name__)
@@ -210,30 +211,50 @@ def _daily(args: argparse.Namespace, settings: Settings) -> None:
     print(f"{args.strategy} {rule.days[0]} .. {rule.days[-1]}, {len(rule.days)} days, "
           f"slippage {settings.paper.slippage_bps:g} bps per side, starting cash ${settings.paper.starting_cash:,.0f}")
     if getattr(config, "universe_size", 0):
-        print(_universe_check(rule_strategy.cutoffs, config.universe_size, daily.load_meta(args.data)))
+        print(_universe_check(rule_strategy, config.universe_size, daily.load_meta(args.data)))
     if getattr(config, "vol_managed", False) and (scales := [w for _, w in rule_strategy.scales]):
         print(f"Vol managed     picks held at {sum(scales) / len(scales):.0%} of equity on average "
               f"(min {min(scales):.0%}, max {max(scales):.0%}) over {len(scales)} month ends, the rest in cash")
+        if fallbacks := rule_strategy.vol_fallbacks:
+            print(f"                {len(fallbacks)} month end(s) without a full volatility sample (first {fallbacks[0]}) "
+                  "kept the previous scale (none at first: cash); those months are NOT risk-matched")
+    if missing := getattr(rule_strategy, "missing", None):
+        print(f"WARNING Inputs: {len(missing)} day(s) without a usable {config.symbol} average (first {missing[0]}); "
+              "the position was held, not decided")
     print(daily.format_stats("Rule", rule))
     print(daily.format_stats("Benchmark", control))
+    for name, result in (("Rule", rule), ("Benchmark", control)):
+        if result.unfilled or result.stale:
+            print(f"WARNING {name}: never executed {list(result.unfilled)}; held at an old close "
+                  f"{[f'{s} ({d})' for s, d in result.stale]}: the result is incomplete")
     print()
     print(daily.compare_daily(rule, control))
 
 
-def _universe_check(cutoffs: list, size: int, meta: dict | None) -> str:
-    """Was the file's pre-filter loose enough? Every month end's Nth-ranked stock must have
-    been liquid enough to survive it, or stocks that belonged in the universe are missing."""
+def _universe_check(strategy, size: int, meta: dict | None) -> str:
+    """Was the file's pre-filter loose enough? Every investable month end's Nth-ranked stock
+    must have been liquid enough to survive it, or stocks that belonged in the universe are
+    missing. A month with fewer than N members certifies nothing: the filter may be why."""
+    cutoffs, underfilled = strategy.cutoffs, strategy.underfilled
     if not cutoffs:
         return f"Universe        WARNING: never {size} liquid stocks on a month end; every month used all of them"
     day, lowest = min(cutoffs, key=lambda c: c[1])
     line = f"Universe        top {size} by 63-day median dollar volume, {len(cutoffs)} month ends; lowest cut-off ${lowest / 1e6:,.1f}M ({day})"
     floor = (meta or {}).get("min_dollar_volume")
+    warnings = []
     if floor is None:
-        return line + "\n                WARNING: not a `daytrader universe` file: the stocks in it were chosen some other way (hindsight?)"
-    if lowest < floor:
-        return line + (f"\n                WARNING: below the file's ${floor / 1e6:,.1f}M pre-filter: stocks that belonged in the "
-                       "universe may be missing. Rebuild with a lower --min-dollar-volume")
-    return line + f", above the file's ${floor / 1e6:,.1f}M pre-filter"
+        warnings.append("not a `daytrader universe` file: the stocks in it were chosen some other way (hindsight?)")
+    elif lowest < floor:
+        warnings.append(f"below the file's ${floor / 1e6:,.1f}M pre-filter: stocks that belonged in the universe may "
+                        "be missing. Rebuild with a lower --min-dollar-volume")
+    if underfilled:
+        warnings.append(f"{len(underfilled)} investable month end(s) had fewer than {size} eligible stocks (first "
+                        f"{underfilled[0]}): the cut-off check can't speak for them")
+    if meta is not None and not meta.get("raw_close"):
+        warnings.append("no as-traded closes in the file: the price floor used split-adjusted prices. Rebuild it")
+    if not warnings:
+        return line + f", above the file's ${floor / 1e6:,.1f}M pre-filter"
+    return line + "".join(f"\n                WARNING: {w}" for w in warnings)
 
 
 def _universe(args: argparse.Namespace, settings: Settings) -> None:
@@ -245,32 +266,40 @@ def _universe(args: argparse.Namespace, settings: Settings) -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.with_suffix(".assets.csv").open("w", newline="") as handle:  # every filter decision, for review
         writer = csv.writer(handle)
-        writer.writerow(("symbol", "name", "exchange", "status", "excluded"))
-        writer.writerows((d.symbol, d.name, d.exchange, d.status, d.reason) for d in decisions)
+        writer.writerow(("symbol", "name", "exchange", "status", "excluded", "listings"))
+        writer.writerows((d.symbol, d.name, d.exchange, d.status, d.reason, d.listings) for d in decisions)
     symbols = [d.symbol for d in decisions if d.kept]
     print(f"{len(decisions)} assets, {len(symbols)} look like stocks "
           f"({sum(d.status != 'active' for d in decisions if d.kept)} delisted); decisions in {args.out.with_suffix('.assets.csv')}")
-    fetch = partial(
-        alpaca.fetch_bars, credentials,
-        start=datetime.combine(args.start, time(0), ET),
-        end=datetime.combine(args.end + timedelta(days=1), time(0), ET),
-        feed=args.feed, adjustment=args.adjustment, timeframe="1Day",
-    )
+    if reused := sum(d.listings > 1 for d in decisions if d.kept):
+        print(f"{reused} kept ticker(s) have more than one Alpaca listing (reused tickers): see the listings column")
 
-    def fetch_batch(batch: list[str], on_bad_bar) -> list:
-        for attempt in range(6):  # rate limits and server hiccups over thousands of requests
-            try:
-                return fetch(batch, on_bad_bar=on_bad_bar)
-            except (alpaca.AlpacaError, OSError) as exc:
-                if attempt == 5 or (isinstance(exc, alpaca.AlpacaError) and not _transient(exc)):
-                    raise
-                log.warning("batch failed (%s), retrying in 60s", exc)
-                sleep(60)
-        raise AssertionError("unreachable")
+    def fetcher(adjustment: str):
+        fetch = partial(
+            alpaca.fetch_bars, credentials,
+            start=datetime.combine(args.start, time(0), ET),
+            end=datetime.combine(args.end + timedelta(days=1), time(0), ET),
+            feed=args.feed, adjustment=adjustment, timeframe="1Day",
+        )
+
+        def fetch_batch(batch: list[str], on_bad_bar) -> list:
+            for attempt in range(6):  # rate limits and server hiccups over thousands of requests
+                try:
+                    return fetch(batch, on_bad_bar=on_bad_bar)
+                except (alpaca.AlpacaError, OSError) as exc:
+                    if attempt == 5 or (isinstance(exc, alpaca.AlpacaError) and not _transient(exc)):
+                        raise
+                    log.warning("batch failed (%s), retrying in 60s", exc)
+                    sleep(60)
+            raise AssertionError("unreachable")
+
+        return fetch_batch
 
     meta = {"start": args.start, "end": args.end, "feed": args.feed, "adjustment": args.adjustment}
-    summary = build_universe(fetch_batch, symbols, args.out, min_dollar_volume=args.min_dollar_volume, meta=meta,
-                             batch_size=args.batch_size, progress=lambda line: print(line, flush=True))
+    raw = None if args.adjustment == "raw" else fetcher("raw")  # as-traded closes for the price floor
+    summary = build_universe(fetcher(args.adjustment), symbols, args.out, min_dollar_volume=args.min_dollar_volume,
+                             meta=meta, fetch_raw=raw, batch_size=args.batch_size,
+                             progress=lambda line: print(line, flush=True))
     print(f"{summary['symbols_kept']} of {summary['symbols_with_bars']} stocks with bars kept, "
           f"{summary['bars']} bars in {args.out}; {len(summary['bad_bars'])} bad bars skipped")
 
@@ -280,12 +309,19 @@ def _transient(exc: Exception) -> bool:
 
 
 def _paper(args: argparse.Namespace, settings: Settings) -> None:
-    from daytrader.feeds.alpaca import BarStream, Credentials
+    from daytrader.feeds import alpaca
 
-    feed = BarStream(Credentials.from_env(), _symbols(args.symbols), feed=args.feed)
+    credentials, symbols = alpaca.Credentials.from_env(), _symbols(args.symbols)
+    if args.feed == "iex":
+        log.warning("feed iex: volume is IEX's share of the tape, a few percent of the SIP volume every backtest "
+                    "used. Volume and dollar-volume rules (rvol_orb, ...) won't see the signals they were "
+                    "tested on; --feed sip (Alpaca's paid live data) trades what was tested")
+    feed = alpaca.BarStream(credentials, symbols, feed=args.feed)
     journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
     with Journal(journal_path, mode="paper") as journal, Inbox(journal_path, busy_timeout=SESSION_BUSY_TIMEOUT) as inbox:
         engine = build_engine(settings, journal, resume=True)
+        if args.warmup_days and args.feed != "test":  # FAKEPACA has no history
+            _warm_paper(engine, credentials, symbols, args)
         log.info("paper trading %s; Ctrl-C to stop", args.symbols)
         try:
             asyncio.run(run_live(engine, feed, inbox=inbox))
@@ -302,6 +338,27 @@ def _mcp(args: argparse.Namespace, settings: Settings) -> None:
     from daytrader.mcp_server import serve
 
     serve(Path(args.journal) if args.journal else PAPER_JOURNAL)
+
+
+def _warm_paper(engine, credentials, symbols: list[str], args: argparse.Namespace) -> None:
+    """The sessions before today from the same feed, so lookbacks are full on the first
+    live minute (rvol_orb needs 20 sessions). Cached in WARMUP_DIR for same-day restarts."""
+    from daytrader.feeds import alpaca
+    from daytrader.feeds.warmup import replay, warmup_store
+
+    def fetch(batch: list[str], start: datetime, end: datetime) -> list:
+        return alpaca.fetch_bars(credentials, batch, start, end, feed=args.feed, adjustment="split")
+
+    started = monotonic()
+    with warmup_store(fetch, symbols, today=_today(), sessions=args.warmup_days, feed=args.feed, adjustment="split",
+                      directory=WARMUP_DIR, progress=log.info) as store:
+        engine.warm_up(replay(store, symbols))  # not every symbol an earlier run cached
+        log.info("warm-up: %d sessions in %.0fs; start before 09:30 so the opening bars are seen live",
+                 len(store.days()), monotonic() - started)
+
+
+def _today():
+    return datetime.now(ET).date()
 
 
 def _symbols(text: str) -> list[str]:
@@ -411,6 +468,11 @@ def _parser() -> argparse.ArgumentParser:
     paper = commands.add_parser("paper", help="paper trade live Alpaca minute bars with the built-in paper broker")
     paper.add_argument("--symbols", required=True)
     paper.add_argument("--feed", choices=["iex", "sip", "test"], default="iex", help="test = FAKEPACA, works 24/7")
+    paper.add_argument(
+        "--warmup-days", type=int, default=WARMUP_DAYS,
+        help=f"sessions before today fetched (same feed) and shown to the strategy first, orders off "
+             f"(default {WARMUP_DAYS}; 0 = none). Cached in {WARMUP_DIR} for restarts the same day",
+    )
     paper.set_defaults(handler=_paper)
     return parser
 

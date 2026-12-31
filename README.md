@@ -46,6 +46,22 @@ point has no later bar to exit on, so it is printed as UNRESOLVED (never sold at
 price), saved, and exits at its first bar when you restart. Each journal is stamped with its
 mode: a backtest refuses to write into the paper journal.
 
+**Warm-up.** Before streaming, `paper` fetches the 50 sessions before today
+(`--warmup-days`, 0 = none) from the **same feed** as the stream and shows them to the
+strategy with orders off, so lookbacks are full on the first live minute: S2 (`rvol_orb`)
+needs 20 sessions of opening volume and a prior close, and without this it would sit out
+its first four weeks. The bars are cached in `data/warmup/` (one file per day, older ones
+deleted), so a restart the same day doesn't refetch; only the symbols of the current run
+are replayed, whatever an earlier run cached. 100 symbols take a minute or two:
+start by 09:20 ET.
+
+**Paper trading S2:** `./run_paper_s2.sh` runs the frozen `configs/rvol_orb.toml` on the
+`run_research.sh` names plus SPY, journal `data/paper_s2_sip.db`, log in `results/`. It
+uses the SIP feed, which is what every backtest used; live SIP is Alpaca's paid data plan.
+`FEED=iex ./run_paper_s2.sh` runs on the free feed, but IEX volume is a few percent of the
+tape, so S2's $25M dollar-volume floor and its RVOL see different numbers than in the
+backtest: a test of the plumbing, not of the strategy (`paper` prints a warning).
+
 Restart rules:
 
 * **One session per journal.** A second `paper` on the same journal is refused while the
@@ -191,14 +207,19 @@ adaptation (minute bars, these costs, this fill model) works.
 
 **Compare with `--paired`, not two verdicts.** `backtest --paired` (and `walkforward
 --paired`) runs the rule and its benchmark on the same days from the same starting cash,
-after the same costs, and reports each arm's return, trades, days invested and turnover,
-plus the mean daily net-return difference with its t-statistic and two 95% intervals: one
-treating days as independent, one from 5-day blocks (a difference that persists for a week
-isn't five independent observations). A third interval compares the rule with the
-benchmark **scaled to the rule's exposure** (its turnover ÷ the benchmark's): a rule that
-rarely trades otherwise "beats" a benchmark that loses its costs every day just by sitting
-in cash. Its verdict is RULE BEATS BENCHMARK only if all three intervals are above zero,
-with 100+ rule trades, 20+ matched days and complete data. A trade held across sessions
+after the same costs, and reports each arm's return, trades, days invested, turnover and
+exposure, plus the mean daily net-return difference with its t-statistic and two 95%
+Student t intervals: one treating days as independent, one from 5-day blocks (a difference
+that persists for a week isn't five independent observations; a trailing partial block
+counts, and fewer than 10 blocks is NOT ENOUGH DATA). A third interval compares the rule
+with the benchmark **scaled to the rule's exposure** (capital-time: notional × the share of
+the session held; the rule's ÷ the benchmark's): a rule that rarely trades otherwise
+"beats" a benchmark that loses its costs every day just by sitting in cash. The scale is
+estimated from the same days, so that interval resamples whole blocks and refits it each
+time; a benchmark with no exposure has no match. Its verdict is RULE BEATS BENCHMARK only
+if all three intervals are above zero, with 100+ rule trades on the compared days, 20+
+matched days and complete data. Intervals on opposite sides of zero are CONFLICTING; an
+arm that never invested is NOT ENOUGH DATA. A trade held across sessions
 (a missed EOD exit) in either arm makes it INCOMPLETE: its P&L can't be dated in an
 intraday comparison. `backtest --against strategy.NAME.KEY=V` (repeatable) pairs the rule
 with that variant instead of the benchmark, e.g. one ablation against another. A plain verdict is labelled **GO (absolute)**: on a market where
@@ -478,15 +499,24 @@ markets work on a longer clock, so `daily` is a separate, much simpler simulator
 
 * **Timing.** After each close the strategy sees history through that close and may set
   target weights. They trade at the **next day's open**, never at the close they were
-  decided on. Sells first, then buys, whole shares, never on margin.
+  decided on. Sells first, then buys, fractional shares, never on margin.
 * **Costs.** `paper.slippage_bps` per side on every fill (default 2), no commission.
-* **No churn.** A target equal to the current one isn't re-traded; weights drift with
-  prices between rebalances.
-* **Gaps.** A symbol without a bar on a rebalance day can't trade: its position stays,
-  marked at its last close.
+* **Rebalances are explicit.** A strategy returns target weights to rebalance (momentum
+  every month end, even to the same names: drifted weights go back to equal) or nothing to
+  hold; trend instructs only when its signal changes. Weights drift between rebalances.
+* **Gaps.** A symbol without a bar on the trading day can't trade: that part of the
+  instruction stays outstanding and is retried at its next open, until a new instruction
+  replaces it. `daily` prints a WARNING for any instruction that never executed and any
+  position still marked at an old close at the end. Two bars for one symbol on one day
+  (minute data passed as daily) is an error.
+* **Missing inputs aren't decisions.** Trend averages the last 200 closes that exist
+  within 220 sessions (one missing close costs one day, not 200); days with no usable
+  average are held and counted in a WARNING. Vol-managed momentum needs every pick and 90%
+  of the basket to have 126 returns, else it keeps last month's scale (none at first: cash),
+  never more risk for lack of an estimate.
 * **Comparison.** Each strategy runs next to its benchmark from the same cash and costs.
   The paired block is the intraday one with 21-day blocks (monthly rebalances make
-  differences persist) and a year (252 days) minimum.
+  differences persist), exposure = the invested fraction, and a year (252 days) minimum.
 
 | Strategy | Rule | Benchmark |
 |---|---|---|
@@ -546,18 +576,27 @@ uv run daytrader daily data/universe.csv --strategy momentum --param universe_si
    fell from Nasdaq to OTC is the loser a today's-winners list leaves out.
 2. **Bars:** daily, `--adjustment all`, in batches of 100 saved under
    `universe.parts/`; rerun the same command to resume. A malformed bar is skipped and
-   listed in `universe.json`, not fatal.
+   listed in `universe.json`, not fatal. A second, **unadjusted** fetch supplies each
+   bar's as-traded close (`raw_close`): the $5 floor applies to the price that traded,
+   not one a later split rescaled. The CSV is written under a temporary name and renamed;
+   `universe.json` (with the CSV's byte size, checked on every read) is written last, so
+   only a finished build has one.
 3. **Pre-filter:** a stock is kept if its 63-session median dollar volume *ever* reached
    `--min-dollar-volume` ($50M). It looks at the whole period, but only drops stocks that
    could never have made the universe, so it can't leak the future, **if** the threshold
    is below every month end's cut-off. `daily` checks this and prints the lowest
-   cut-off, with a WARNING if the file's pre-filter was above it.
+   cut-off, with a WARNING if the file's pre-filter was above it, if any investable month
+   end had fewer than N stocks (an underfilled month certifies nothing), or if the file
+   has no as-traded closes.
 4. **Selection:** with `universe_size=N`, each month end only the N stocks with the
    highest 63-session median dollar volume *as of that day* (price ≥ $5) are eligible,
    for the rule and the benchmark alike.
 
-Still not handled: a delisted ticker later reused by another company is fetched under one
-symbol (Alpaca's mapping, unverified); stocks Alpaca has no history for are absent; and
+Still not handled: a ticker reused by another company is fetched under one symbol. It is
+kept if any of its listings is a stock (an active ETF no longer hides a delisted common
+stock) and marked in the `listings` column of `universe.assets.csv`, but Alpaca gives no
+dates per listing, so the two histories can't be split; stocks Alpaca has no history for
+are absent; and
 delisting returns (the last move to zero) are missing when the final bars are.
 Synthetic check: 801 symbols, 1.2M bars, 148 MB CSV: 12 s and 314 MB of memory for both
 arms.
@@ -587,8 +626,10 @@ Bars ─► Engine ─► Strategy (bars → Signal, no I/O)
   Entries are limits 0.1 R past the signal price (`entry_limit_r`), and size assumes the
   fill is at that limit and pays both commissions, so a stop-out from the limit loses at
   most the per-trade risk. That is *planned* risk: an open that gaps through the stop
-  loses more. An entry filled inside a bar can't take profit on that same bar (its stop
-  can still hit).
+  loses more. An entry filled inside a bar takes profit on that same bar only when the
+  bar's close is through the target (the close is the last trade, so the cross came after
+  the fill) and the stop wasn't touched; a high through the target proves nothing, it may
+  have come first. Its stop can always hit.
   Resting limits (take-profits, an entry limit the open missed) fill only when price
   trades through them by a tick, not on a touch.
 * **Order-independent minutes.** Bars are processed a whole minute at a time, decided at the

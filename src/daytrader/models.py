@@ -43,6 +43,9 @@ class Bar:
     volume: float = 0.0
     trades: int | None = None
     vwap: float | None = None
+    # the as-traded close when the prices are adjusted (daily universe files): a $5 floor is
+    # a fact about the price people paid, not about a price rescaled by a later split
+    raw_close: float | None = None
 
     def __post_init__(self) -> None:
         where = f"bad bar {self.symbol} {self.ts.isoformat()}"
@@ -59,6 +62,9 @@ class Bar:
         number = isinstance(self.vwap, float | int) and not isinstance(self.vwap, bool)
         if self.vwap is not None and not (number and math.isfinite(self.vwap) and self.vwap > 0):
             raise ValueError(f"{where}: vwap {self.vwap!r}")
+        raw = isinstance(self.raw_close, float | int) and not isinstance(self.raw_close, bool)
+        if self.raw_close is not None and not (raw and math.isfinite(self.raw_close) and self.raw_close > 0):
+            raise ValueError(f"{where}: raw_close {self.raw_close!r}")
 
     @property
     def end(self) -> datetime:
