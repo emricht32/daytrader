@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (496 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (515 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -420,11 +420,13 @@ new test with a new date.
   --start 2026-12-31`: both arms, the same fill model as every backtest. Free: historical
   SIP is on the free plan.
 - **The live session:** `./run_paper_s2.sh` (SIP, Alpaca's paid live data) or `FEED=iex
-  ./run_paper_s2.sh` (free). It checks that the system works in real time: warm-up,
-  stream, restarts, EOD exits. `run_forward_s2.sh` sets its trades against the replay's,
-  day by day. On SIP every trade should match (same bars, same code): a mismatch is a
-  bug to fix, not a result. On IEX they won't match, because the volume rules see a few
-  percent of the tape.
+  ./run_paper_s2.sh` (free). Since 2026-12-31 (after the first, simulated morning) it
+  sends real orders to the Alpaca paper account (`--broker alpaca`) and Alpaca fills
+  them. It checks that the system works in real time (warm-up, stream, restarts, EOD
+  exits) and measures the fill model: `run_forward_s2.sh` sets its trades against the
+  replay's, day by day. On SIP bars the same trades should appear; their P&L gap is
+  Alpaca's fills against the backtest model. On IEX bars the signals differ, because the
+  volume rules see a few percent of the tape. The forward record stays the SIP replay.
 - **What it can show:** out of sample, S2's same-exposure edge was +2.25 bps/day with a
   standard error of about 0.88 bps over 1,005 days. At that size the forward interval
   excludes zero only after about 600 trading days (2.4 years) if the edge holds exactly,

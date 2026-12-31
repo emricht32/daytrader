@@ -143,3 +143,12 @@ def test_a_feed_the_plan_doesnt_include_fails_before_the_warm_up(paper_env, monk
     with pytest.raises(SystemExit, match="insufficient subscription"):
         run_paper("refused.db")
     assert paper_env == []  # no history fetched
+
+
+def test_auto_stop_skips_a_day_the_market_is_closed(paper_env, monkeypatch, capsys):
+    from datetime import date
+
+    monkeypatch.setattr(cli, "_today", lambda: date(2027, 1, 1))  # New Year's Day
+    monkeypatch.setattr(FakeStream, "refuse", "must not even connect")
+    run_paper("holiday.db", "--stop-after", "16:05")
+    assert "2027-01-01 is not a trading day: nothing to do" in capsys.readouterr().out and paper_env == []

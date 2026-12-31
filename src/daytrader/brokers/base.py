@@ -57,3 +57,11 @@ class BarDriven(Protocol):
     """Simulated brokers need to see every bar to produce fills. Live brokers don't."""
 
     def process_bar(self, bar: Bar) -> None: ...
+
+
+@runtime_checkable
+class Polled(Protocol):
+    """Live brokers learn about fills by asking. The engine calls ``sync`` before each
+    minute's decisions (and the live clock tick); the broker decides how often to really poll."""
+
+    def sync(self, *, force: bool = False) -> None: ...

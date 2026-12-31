@@ -22,7 +22,7 @@ from daytrader.config import Settings, apply_overrides, load_dotenv, load_settin
 from daytrader.control import SESSION_BUSY_TIMEOUT, Inbox
 from daytrader.feeds import BarSource, BarStore, MemoryBars, is_store, iter_csv, load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
-from daytrader.market import ET
+from daytrader.market import ET, is_trading_day
 from daytrader.metrics import format_report
 from daytrader.paired import compare, format_paired
 from daytrader.runner import BacktestResult, build_engine, run_backtest, run_live
@@ -30,6 +30,7 @@ from daytrader.strategies import benchmark_switch
 from daytrader.walkforward import WARMUP_DAYS, format_walk_forward, parse_grid, walk_forward
 
 PAPER_JOURNAL = Path("data/paper.db")
+ALPACA_JOURNAL = Path("data/alpaca_paper.db")
 WARMUP_DIR = Path("data/warmup")
 DATA_HELP = "bars: a .csv (loaded into memory) or a .db bar store from fetch (streamed from disk)"
 PAIRED_HELP = "also run the strategy's benchmark on the same days and compare daily net returns"
@@ -321,27 +322,50 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
     from daytrader.feeds import alpaca
 
     credentials, symbols = alpaca.Credentials.from_env(), _symbols(args.symbols)
+    stop_at = None
+    if args.stop_after is not None:
+        if args.feed != "test" and not is_trading_day(_today()):
+            print(f"{_today()} is not a trading day: nothing to do")
+            return
+        stop_at = datetime.combine(_today(), args.stop_after, ET)
     if args.feed == "iex":
         log.warning("feed iex: volume is IEX's share of the tape, a few percent of the SIP volume every backtest "
                     "used. Volume and dollar-volume rules (rvol_orb, ...) won't see the signals they were "
                     "tested on; --feed sip (Alpaca's paid live data) trades what was tested")
     feed = alpaca.BarStream(credentials, symbols, feed=args.feed)
     asyncio.run(feed.check())  # a plan or key problem fails here, not after the warm-up
-    journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
-    with Journal(journal_path, mode="paper") as journal, Inbox(journal_path, busy_timeout=SESSION_BUSY_TIMEOUT) as inbox:
-        engine = build_engine(settings, journal, resume=True)
+    journal_path = Path(args.journal) if args.journal else ALPACA_JOURNAL if args.broker == "alpaca" else PAPER_JOURNAL
+    mode = "alpaca-paper" if args.broker == "alpaca" else "paper"  # a journal never mixes simulated and Alpaca fills
+    with Journal(journal_path, mode=mode) as journal, Inbox(journal_path, busy_timeout=SESSION_BUSY_TIMEOUT) as inbox:
+        engine = build_engine(settings, journal, resume=True, broker=_alpaca_broker(credentials, symbols, journal)
+                              if args.broker == "alpaca" else None)
         if args.warmup_days and args.feed != "test":  # FAKEPACA has no history
             _warm_paper(engine, credentials, symbols, args)
         log.info("paper trading %s; Ctrl-C to stop", args.symbols)
         try:
-            asyncio.run(run_live(engine, feed, inbox=inbox))
+            asyncio.run(run_live(engine, feed, inbox=inbox, stop_at=stop_at))
         except KeyboardInterrupt:
             pass
         session_pnl = sum(trade.pnl for trade in engine.trades)
         print(f"\nsession: {len(engine.trades)} closed trades, closed P&L ${session_pnl:+,.2f}, journal {journal_path}")
-        if engine.unresolved:
+        if engine.unresolved and args.broker == "alpaca":
+            print(f"OPEN AT ALPACA: {', '.join(engine.unresolved)}; their stop and target orders keep working "
+                  "until 16:00 ET. Restart the session to manage them (and to exit them at 15:55)")
+        elif engine.unresolved:
             print(f"UNRESOLVED: {', '.join(engine.unresolved)} still open with no bar to exit on; "
                   "saved in the journal, exits on its first bar when you restart")
+
+
+def _alpaca_broker(credentials, symbols: list[str], journal: Journal):
+    """Real orders on Alpaca's paper account: checks the account first (refuses one that
+    can't trade or already holds this session's symbols, cancels leftover entries)."""
+    from daytrader.brokers.alpaca import AlpacaBroker, AlpacaTrading, check_account
+
+    api = AlpacaTrading(credentials)
+    for warning in check_account(api, symbols, journal.open_positions()):
+        log.warning("Alpaca: %s", warning)
+    log.info("orders go to Alpaca's PAPER account (%s); fills are Alpaca's", "paper-api.alpaca.markets")
+    return lambda cash, positions: AlpacaBroker(api, starting_cash=cash, positions=positions)
 
 
 def _mcp(args: argparse.Namespace, settings: Settings) -> None:
@@ -373,6 +397,10 @@ def _today():
 
 def _symbols(text: str) -> list[str]:
     return [symbol.strip().upper() for symbol in text.split(",") if symbol.strip()]
+
+
+def _hhmm(text: str):
+    return datetime.strptime(text, "%H:%M").time()
 
 
 def _date(text: str):
@@ -481,9 +509,19 @@ def _parser() -> argparse.ArgumentParser:
     paper.add_argument("--symbols", required=True)
     paper.add_argument("--feed", choices=["iex", "sip", "test"], default="iex", help="test = FAKEPACA, works 24/7")
     paper.add_argument(
+        "--broker", choices=["sim", "alpaca"], default="sim",
+        help=f"sim: the built-in simulated fills (journal {PAPER_JOURNAL}); alpaca: real orders on your Alpaca "
+             f"PAPER account, filled by Alpaca (journal {ALPACA_JOURNAL})",
+    )
+    paper.add_argument(
         "--warmup-days", type=int, default=WARMUP_DAYS,
         help=f"sessions before today fetched (same feed) and shown to the strategy first, orders off "
              f"(default {WARMUP_DAYS}; 0 = none). Cached in {WARMUP_DIR} for restarts the same day",
+    )
+    paper.add_argument(
+        "--stop-after", type=_hhmm, metavar="HH:MM",
+        help="ET: end the session by itself once past this time with nothing open (e.g. 16:05); "
+             "on a day the market is closed, exit at once",
     )
     paper.set_defaults(handler=_paper)
     return parser

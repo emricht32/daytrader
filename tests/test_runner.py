@@ -152,3 +152,34 @@ def test_load_dotenv_does_not_override_real_env(tmp_path, monkeypatch):
     monkeypatch.delenv("DT_TEST_B", raising=False)
     load_dotenv(path)
     assert (os.environ["DT_TEST_A"], os.environ["DT_TEST_B"]) == ("from_env", "quoted")
+
+
+class OpenEnded:
+    """A live feed that delivers its bars, then stays connected (quiet) for ``linger`` s."""
+
+    def __init__(self, bars, linger=30.0):
+        self._bars, self._linger = bars, linger
+
+    async def bars(self):
+        for bar in self._bars:
+            yield bar
+        await asyncio.sleep(self._linger)
+
+
+def test_run_live_stops_by_itself_once_past_stop_after_and_flat():
+    """Auto-stop: no Ctrl-C. A quiet afternoon feed would otherwise run forever."""
+    bars = stopped_out_day()[:17]  # breakout + stop: flat again
+    with Journal() as journal:
+        engine = build_engine(Settings(), journal)
+        asyncio.run(asyncio.wait_for(
+            run_live(engine, OpenEnded(bars), clock=lambda: at("16:06"), tick_seconds=0.01, stop_at=at("16:05")), 5))
+        assert engine.flat and [t.exit_reason for t in engine.trades] == ["stop"]
+
+
+def test_run_live_keeps_running_past_stop_after_while_a_position_is_open(caplog):
+    bars = breakout() + [AFTER_ENTRY]  # long, still open
+    with Journal() as journal:
+        engine = build_engine(Settings(), journal)
+        asyncio.run(run_live(engine, OpenEnded(bars, linger=0.1), clock=lambda: at("09:30"), tick_seconds=0.01,
+                             stop_at=at("09:00")))
+        assert "still open (TEST): waiting for the exits before stopping" in caplog.text  # ran until the feed ended

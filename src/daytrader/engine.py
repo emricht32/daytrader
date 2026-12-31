@@ -31,7 +31,7 @@ from collections import Counter
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 
-from daytrader.brokers.base import BarDriven, Broker
+from daytrader.brokers.base import BarDriven, Broker, Polled
 from daytrader.exposure import ExposureLog, Late
 from daytrader.journal import Journal
 from daytrader.market import ET, trading_day
@@ -54,9 +54,13 @@ class Engine:
         lateness_minutes: int = 2,
         wall_grace: timedelta = timedelta(seconds=15),
         resume_from: datetime | None = None,
+        flatten_on_finish: bool = True,
     ) -> None:
         """``resume_from``: the last minute the journaled state reflects. Older bars are
-        rejected, and a first bar on a later day enforces the missed EOD flatten."""
+        rejected, and a first bar on a later day enforces the missed EOD flatten.
+        ``flatten_on_finish`` False: stopping the session leaves positions open at the broker
+        (a real broker's stop and target keep protecting them) instead of requesting exits."""
+        self._flatten_on_finish = flatten_on_finish
         self._strategy = strategy
         self._risk = risk
         self._broker = broker
@@ -84,6 +88,15 @@ class Engine:
             self._resumed_day = trading_day(resume_from)
             for p in broker.positions():
                 self._exposure.record(p.opened_at, resume_from, [p.symbol])
+
+    @property
+    def open_symbols(self) -> frozenset[str]:
+        """Symbols with an open position or a pending entry at the broker."""
+        return self._broker.account().open_symbols
+
+    @property
+    def flat(self) -> bool:
+        return not self.open_symbols
 
     def run(self, bars: Iterable[Bar]) -> None:
         for bar in bars:
@@ -135,6 +148,7 @@ class Engine:
         minutes already over, and `daytrader mcp` reports prices at most a minute old.
         Backtests never call this (they never resume), so they skip the per-minute write."""
         due = (now - MINUTE - self._wall_grace).astimezone(ET).replace(second=0, microsecond=0)
+        self._sync()
         while self._open and min(self._open) <= due:
             self._close_minute(min(self._open))
         if self._closed_through is not None and due > self._closed_through:
@@ -175,12 +189,15 @@ class Engine:
             self._close_minute(min(self._open))
         if self._decided_at is None:
             return
-        self._flatten(reason)
+        if self._flatten_on_finish:
+            self._flatten(reason)
         self._collect(force=True)  # persist final marks: a restart resumes these positions
         positions = sorted(self._broker.positions(), key=lambda p: p.symbol)
         self.unresolved = [p.symbol for p in positions]
         for p in positions:
-            detail = f"{p.symbol} x{p.qty}: exit requested ({p.exit_requested}), not filled by run end ({reason}); resumes on restart"
+            detail = (f"{p.symbol} x{p.qty}: exit requested ({p.exit_requested}), not filled by run end ({reason}); resumes on restart"
+                      if self._flatten_on_finish else
+                      f"{p.symbol} x{p.qty}: left open at the broker ({reason}), its stop and target still working; resumes on restart")
             log.warning("UNRESOLVED %s", detail)
             self._journal.record_event(self._decided_at, "unresolved", detail)
 
@@ -197,6 +214,7 @@ class Engine:
     def _close_minute(self, minute: datetime) -> None:
         batch = self._open.pop(minute)
         bars = [batch[symbol] for symbol in sorted(batch)]
+        self._sync()
         self._closed_through = minute
         self._decided_at = minute + MINUTE
         self._roll_day(minute)
@@ -228,6 +246,11 @@ class Engine:
             return
         for signal in signals:
             self._handle(signal)
+
+    def _sync(self) -> None:
+        if isinstance(self._broker, Polled):
+            self._broker.sync()
+            self._collect()
 
     def _ignore_late(self, bar: Bar) -> None:
         kind = self._exposure.classify(bar)

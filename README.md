@@ -20,8 +20,11 @@ If a strategy ever looks profitable on random data, the backtester is lying.
 
 ## Alpaca: real data for backtests and live paper trading
 
-Alpaca is only the **data source**. Every fill is simulated by the built-in PaperBroker,
-so no orders are ever sent anywhere.
+Alpaca is the **data source** for backtests, and for `paper` either the data source only
+(`--broker sim`, the default: fills simulated by the built-in PaperBroker, nothing sent
+anywhere) or also the broker (`--broker alpaca`: real orders on your Alpaca **paper**
+account, filled by Alpaca, visible in its dashboard). Nothing here can reach a live
+account: the trading URL is fixed to `paper-api.alpaca.markets`.
 
 1. Create a free account at alpaca.markets and generate **paper** API keys.
 2. `cp .env.example .env` and paste the keys in (`.env` is gitignored).
@@ -55,8 +58,35 @@ deleted), so a restart the same day doesn't refetch; only the symbols of the cur
 are replayed, whatever an earlier run cached. 100 symbols take a minute or two:
 start by 09:20 ET.
 
+**Alpaca paper orders (`--broker alpaca`).** Each approved entry is a day limit order
+(next bar or nothing: canceled at the next minute if unfilled; a partial fill keeps its
+shares). Once it fills, an OCO order holds the stop and the take-profit at Alpaca, the
+target recomputed from Alpaca's fill price; until then (seconds) the shares are
+unprotected. Time exits, the 15:55 exit, halts and operator flattens cancel the OCO and
+sell at market. Alpaca's fills are the record: entry and exit prices and times come from
+its orders, polled every few seconds. Sizing stays on the session's own budget
+(`paper.starting_cash`, $25k, plus closed P&L), not on the paper account's equity, so
+sizes match the backtests. At start the session refuses an account that can't trade or
+already holds one of its symbols, cancels leftover entry orders, and warns below $25k of
+account equity (Alpaca then applies the day-trading limit: keep the paper account at its
+default $100k). Ctrl-C leaves open positions at Alpaca with their stop and target (day
+orders: they expire at 16:00); restart to manage them and to exit at 15:55. The journal
+(`data/alpaca_paper.db` by default) is stamped `alpaca-paper` and never mixes with
+simulated fills. Unverified against the real API from this repo: the order shapes follow
+Alpaca's documented v2 orders API.
+
+**Auto-stop and auto-start.** `paper --stop-after 16:05` ends the session by itself once
+the ET clock is past 16:05 and nothing is open (no position, no pending entry); if
+something is, it keeps running, keeps requesting the exit and warns once a minute until it
+is flat. On a day the market is closed it exits at once. `./install_paper_s2_schedule.sh`
+installs a macOS launchd job that runs `run_paper_s2.sh` (which uses `--stop-after 16:05`)
+every weekday at 08:50 ET, in your Mac's local time; `--uninstall` removes it. The Mac must
+be awake then: a job launchd runs late, after 09:30 ET, has missed S2's opening range and
+won't trade that day.
+
 **Paper trading S2:** `./run_paper_s2.sh` runs the frozen `configs/rvol_orb.toml` on the
-`run_research.sh` names plus SPY, journal `data/paper_s2_sip.db`, log in `results/`. It
+`run_research.sh` names plus SPY with Alpaca paper orders (`BROKER=sim` for simulated
+fills), journal `data/paper_s2_alpaca_sip.db`, log in `results/`. It
 uses the SIP feed, which is what every backtest used; live SIP is Alpaca's paid data plan.
 `FEED=iex ./run_paper_s2.sh` runs on the free feed, but IEX volume is a few percent of the
 tape, so S2's $25M dollar-volume floor and its RVOL see different numbers than in the

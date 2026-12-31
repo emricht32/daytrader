@@ -7,7 +7,7 @@ import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -38,11 +38,17 @@ class BacktestResult:
     halt_days: tuple[date, ...] = ()  # days the daily loss limit flattened everything
 
 
-def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) -> Engine:
+BrokerFactory = Callable[[float, list], object]  # (starting cash, restored positions) -> Broker
+
+
+def build_engine(
+    settings: Settings, journal: Journal, *, resume: bool = False, broker: BrokerFactory | None = None,
+) -> Engine:
     """``resume`` rebuilds the session from the journal so a restart can't reset risk or
     lose exposure: closed P&L, open positions (with their pending exits and the entry fees
     already paid), executed-entry history (PDT, trades per day) and the latest day's
-    baseline and halt state, and the operator pause."""
+    baseline and halt state, and the operator pause. ``broker``: a real broker in place of
+    the built-in PaperBroker (it keeps its positions open when the session stops)."""
     paper, risk, positions, resume_from = settings.paper, RiskManager(settings.risk), [], None
     if resume:
         journal.claim_starting_cash(paper.starting_cash)
@@ -58,6 +64,9 @@ def build_engine(settings: Settings, journal: Journal, *, resume: bool = False) 
             paper.starting_cash, len(positions), ", PAUSED (no new entries)" if risk.paused else "",
         )
     strategy = STRATEGIES[settings.strategy].build(settings.active_config, settings.risk.excluded_symbols)
+    if broker is not None:
+        return Engine(strategy, risk, broker(paper.starting_cash, positions), journal,  # type: ignore[arg-type]
+                      resume_from=resume_from, flatten_on_finish=False)
     return Engine(strategy, risk, PaperBroker(paper, positions), journal, resume_from=resume_from)
 
 
@@ -105,8 +114,12 @@ async def run_live(
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     tick_seconds: float = 1.0,
     inbox: Inbox | None = None,
+    stop_at: datetime | None = None,
 ) -> None:
-    """Feed live bars into the engine until cancelled (Ctrl-C) or the feed ends.
+    """Feed live bars into the engine until cancelled (Ctrl-C), the feed ends, or, with
+    ``stop_at``, the clock passes it with nothing open (no position, no pending entry). If
+    something is still open then, the session keeps running (and keeps requesting its
+    exit), warning once a minute, until it is flat.
 
     Every ``tick_seconds`` (bars or not), all bars already received are ingested, then the
     engine closes the minutes the wall clock says are over (minute end + grace) and requests
@@ -127,8 +140,9 @@ async def run_live(
             queue.put_nowait(_END)
 
     pump_task = asyncio.create_task(pump())
+    warned: datetime | None = None
     try:
-        done = False
+        done = stopped = False
         while not done:
             try:
                 batch = [await asyncio.wait_for(queue.get(), tick_seconds)]
@@ -145,8 +159,18 @@ async def run_live(
                 log.debug("bar %s %s o=%.2f h=%.2f l=%.2f c=%.2f", item.symbol, item.ts.strftime("%H:%M"), item.open, item.high, item.low, item.close)
                 engine.on_bar(item)
             if not done:
-                engine.close_due(clock())
-        await pump_task  # re-raise a feed error (auth failure, ...) instead of hiding it
+                now = clock()
+                engine.close_due(now)
+                if stop_at is not None and now >= stop_at:
+                    if engine.flat:
+                        log.info("flat after %s: session done", f"{stop_at:%H:%M}")
+                        done = stopped = True
+                    elif warned is None or now - warned >= timedelta(minutes=1):
+                        warned = now
+                        log.warning("past %s but still open (%s): waiting for the exits before stopping",
+                                    f"{stop_at:%H:%M}", ", ".join(sorted(engine.open_symbols)))
+        if not stopped:
+            await pump_task  # re-raise a feed error (auth failure, ...) instead of hiding it
     finally:
         pump_task.cancel()
         engine.finish("shutdown")
