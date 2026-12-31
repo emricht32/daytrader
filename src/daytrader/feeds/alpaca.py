@@ -170,7 +170,7 @@ def fetch_bars(
         if not token:
             break
         params["page_token"] = token
-        log.info("fetched %d bars so far", len(bars))
+        log.debug("fetched %d bars so far", len(bars))  # per page: -v only
     bars.sort(key=lambda bar: (bar.ts, bar.symbol))
     return bars
 
@@ -258,6 +258,13 @@ class BarStream:
             log.warning("stream disconnected (%s); reconnecting in %.0fs", reason, backoff)
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, self._max_backoff)
+
+    async def check(self) -> None:
+        """Connect, authenticate and subscribe once, then disconnect: an auth or plan error
+        (409 insufficient subscription: live SIP needs Alpaca's paid plan) surfaces now,
+        before minutes of warm-up, not after."""
+        async with self._connect(self._url) as socket:
+            await self._handshake(socket)
 
     async def _handshake(self, socket) -> None:
         await _expect(socket, "success", "connected")

@@ -61,6 +61,15 @@ uses the SIP feed, which is what every backtest used; live SIP is Alpaca's paid 
 `FEED=iex ./run_paper_s2.sh` runs on the free feed, but IEX volume is a few percent of the
 tape, so S2's $25M dollar-volume floor and its RVOL see different numbers than in the
 backtest: a test of the plumbing, not of the strategy (`paper` prints a warning).
+`paper` subscribes once before the warm-up, so a key or plan problem (`409: insufficient
+subscription` is live SIP on the free plan) fails in seconds, not after it.
+
+**Forward test S2:** `./run_forward_s2.sh`, each evening after 16:20 ET, is the record:
+SIP minute bars from a fixed first day (2026-12-31), both arms, replayed with
+`backtest --paired --start` (earlier days in the file only warm the strategy). It is
+free, and it uses the data the backtests used. With a live journal from
+`run_paper_s2.sh` it also lists live and replay trades side by side, day by day. The
+plan and its stop rule are in `HANDOFF_STRATEGIES.md` 2.7.
 
 Restart rules:
 

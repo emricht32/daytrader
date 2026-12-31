@@ -65,8 +65,14 @@ def test_a_reduced_list_replays_like_a_cold_cache_of_that_list(tmp_path):
 class FakeStream:
     """The live feed: today's bars, then the end of the stream."""
 
+    refuse: str | None = None  # an error the subscription check raises
+
     def __init__(self, credentials, symbols, *, feed):
         self.feed = feed
+
+    async def check(self):
+        if self.refuse:
+            raise alpaca.AlpacaError(self.refuse)
 
     async def bars(self):
         for bar in opening_day("AAA"):  # RVOL 3, breakout at 09:40
@@ -108,3 +114,32 @@ def test_paper_on_iex_warns_that_volume_rules_see_a_fraction_of_the_tape(paper_e
     cli.main(["--config", str(CONFIG), "--journal", "iex.db", "paper", "--symbols", "AAA", "--feed", "iex",
               "--warmup-days", "0"])
     assert "feed iex: volume is IEX's share of the tape" in capsys.readouterr().err
+
+
+# -- forward test: backtest --start -----------------------------------------------------
+
+
+def test_backtest_start_warms_on_earlier_days_and_trades_only_from_start(tmp_path, capsys):
+    """The nightly forward test replays the file from a fixed first day: the days before
+    it fill S2's 20-session lookbacks with orders off, and only the days from it count."""
+    from daytrader.feeds import save_csv
+
+    csv = tmp_path / "forward.csv"
+    save_csv(sorted(history("AAA") + opening_day("AAA"), key=lambda b: (b.ts, b.symbol)), csv)
+    cli.main(["--config", str(CONFIG), "backtest", str(csv), "--paired", "--start", TODAY.isoformat()])
+    out = capsys.readouterr().out
+    assert out.startswith("Trades          1\n")  # the breakout on the first counted day, warmed
+    assert "PAIRED vs BENCHMARK (1 matched days" in out  # the 20 warm-up days are not compared
+    save_csv(opening_day("AAA"), csv)  # the same day with no history: no volume norm, no trade
+    cli.main(["--config", str(CONFIG), "backtest", str(csv), "--start", TODAY.isoformat()])
+    assert capsys.readouterr().out.startswith("Trades          0\n")
+    with pytest.raises(SystemExit, match="no trading days"):
+        cli.main(["--config", str(CONFIG), "backtest", str(csv), "--start", "2030-01-02"])
+
+
+def test_a_feed_the_plan_doesnt_include_fails_before_the_warm_up(paper_env, monkeypatch):
+    """Owner's first run: 5 minutes of SIP warm-up, then 409 insufficient subscription."""
+    monkeypatch.setattr(FakeStream, "refuse", "Alpaca stream error 409: insufficient subscription")
+    with pytest.raises(SystemExit, match="insufficient subscription"):
+        run_paper("refused.db")
+    assert paper_env == []  # no history fetched

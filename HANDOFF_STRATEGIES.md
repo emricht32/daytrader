@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (493 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (496 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -37,7 +37,7 @@ resample, CONFLICTING). Numbers in this section are the old ones, kept as histor
 |---|---|
 | Plain ORB (`orb`, the original) | **NO-GO**, re-run on the fixed engine (section 2.1): 5 symbols PF 0.91, 100 symbols PF 0.83. Both are PDT-capped (see the note there). |
 | Strategy 1 `spy_momentum` | **NO-GO** (section 2.1). The rule doesn't beat its every-day benchmark. Treat it as dead. |
-| Strategy 2 `rvol_orb` | **Front-runner; NO EVIDENCE by the verdict rule, but it held up out of sample** (section 2.1). Untouched 2021-2024, frozen, 2 bps: +21.15% vs -16.28%, PF 1.18, 1,444 trades; daily diff +3.48 bps [-0.47, +7.42], blocks [-0.64, +7.59], same exposure +2.19 [+0.28, +4.11]. The only rule whose out-of-sample edge is no smaller than in sample. |
+| Strategy 2 `rvol_orb` | **Front-runner; NO EVIDENCE by the verdict rule, but it held up out of sample** (section 2.1). **Rerun after the audit fixes (`b538d6a`): same trades, same verdict.** Untouched 2021-2024, frozen, 2 bps: +21.15% vs -16.28%, PF 1.18, 1,444 trades; daily diff +3.48 bps [-0.47, +7.42], blocks [-0.67, +7.62], same exposure (capital-time, refit) +2.25 [+0.57, +4.04]. The only rule whose out-of-sample edge is no smaller than in sample. **Forward test from 2026-12-31** (section 2.7). |
 | Strategy 3 `slot_momentum` | **NO-GO** (section 2.1): PF 0.79 vs 0.75 for its benchmark, both about -16.7%. Gross is about zero and costs are the loss. Treat it as dead. |
 | Strategy 5 reversal | **Paused.** Blocked on data (quotes, earnings, halts). |
 | Strategy 4 pairs | **Paused.** Needs a separate two-leg simulator; blocked on data (industry, borrow). |
@@ -222,6 +222,28 @@ fixed in advance: NO EVIDENCE, narrowly. What the stress run does show: S2 survi
 per side (inference, linear in costs). A paired verdict compares arms with very
 different turnover; read its daily line together with the exposure-matched one.
 
+**Rerun after the audit fixes (`b538d6a`, owner's run, same commands and data).**
+
+| 2021-2024 | 2 bps | 5 bps |
+|---|---|---|
+| Rule / benchmark | +21.15% / -16.28% (unchanged) | +11.48% / -48.50% (unchanged) |
+| Exposure, capital-time | 0.09x / 0.48x a day | 0.09x / 0.48x a day |
+| Daily diff, 95% (t, 1,005 days) | +3.48 [-0.47, +7.42] | +7.48 [+3.53, +11.43] |
+| 5-day blocks, 95% (201 blocks) | [-0.67, +7.62] | [+3.31, +11.65] |
+| Same exposure, 95% (refit, x0.18 / x0.19) | +2.25 [+0.57, +4.04] | +2.32 [+0.65, +4.11] |
+| Verdict | NO EVIDENCE | RULE BEATS (cost-driven, as before) |
+
+- **Every trade is the same in both arms**, so the inside-bar target fix never fired on
+  S2 here: its entries fill at the open or don't fill.
+- **The statistics barely moved.** With 1,005 days and 201 blocks the t and normal
+  multipliers are nearly equal. The same-exposure interval, now capital-time and refit
+  in each block resample, is a little *narrower* and further above zero (+0.57 vs +0.28).
+- **The judgment stands:** the 2 bps run, fixed in advance, is NO EVIDENCE (daily and
+  block intervals include zero, narrowly); the 5 bps RULE BEATS is still the benchmark
+  paying more costs (same-exposure +2.25 -> +2.32). The one interval that is fair on
+  both exposure and costs is above zero in both runs: a reason to paper-trade S2, not a
+  pass.
+
 Walk-forwards use 120 train / 20 test days with `--grid range_minutes=5,15,30 --grid
 reward_risk=1.5,2,3`. S1 and S2 are single backtests of the fixed rule (nothing tuned).
 
@@ -386,6 +408,36 @@ What it says:
   drops flatter the benchmark and the true difference could be somewhat larger. It
   wouldn't change the volatility point. Not measured.
 
+### 2.7 S2 forward test: plan, fixed before the first day
+
+From **2026-12-31** S2 runs forward, frozen: `configs/rvol_orb.toml` unchanged, the 100
+`run_research.sh` names plus SPY (chosen before that day, so no hindsight going forward),
+$25k, 2 bps. Nothing in the config or the list changes during the test; a change starts a
+new test with a new date.
+
+- **The record:** `./run_forward_s2.sh`, each evening after 16:20 ET. It fetches SIP minute
+  bars from 2026-10-01 (warm-up) to the last complete day and runs `backtest --paired
+  --start 2026-12-31`: both arms, the same fill model as every backtest. Free: historical
+  SIP is on the free plan.
+- **The live session:** `./run_paper_s2.sh` (SIP, Alpaca's paid live data) or `FEED=iex
+  ./run_paper_s2.sh` (free). It checks that the system works in real time: warm-up,
+  stream, restarts, EOD exits. `run_forward_s2.sh` sets its trades against the replay's,
+  day by day. On SIP every trade should match (same bars, same code): a mismatch is a
+  bug to fix, not a result. On IEX they won't match, because the volume rules see a few
+  percent of the tape.
+- **What it can show:** out of sample, S2's same-exposure edge was +2.25 bps/day with a
+  standard error of about 0.88 bps over 1,005 days. At that size the forward interval
+  excludes zero only after about 600 trading days (2.4 years) if the edge holds exactly,
+  and about 1,200 (almost 5 years) for an 80% chance. So the next year can catch a broken implementation
+  or a collapse, not confirm the edge. Expect NOT ENOUGH DATA until 50 days (10 blocks),
+  then most likely NO EVIDENCE.
+- **Checkpoints:** at 60 forward days, check that live and replay match (SIP) and that
+  trades per day and invested days are like the backtest's (about 1.4 trades a day and
+  65% of days invested). At 252 days, record the paired verdict as it stands.
+- **Stop early** only if the rule's closed-trade drawdown passes 14.2% (twice the
+  2021-2024 maximum of 7.10%), or for an implementation fault. Never because of the
+  benchmark, and never by retuning.
+
 ### 2.6 Response to the math and logic audit (`HANDOFF_MATH_LOGIC_AUDIT.md`)
 
 Fixed in the audit's order: fills and rebalances, then missing data and the universe, then
@@ -418,7 +470,8 @@ lists both; delisting returns still missing. No parameter was tuned.
    momentum full/halves/0 bps. Check the `Universe` line and that no WARNING is printed.
 2. `./run_vol_momentum.sh`: vol-managed momentum on the rebuilt file.
 3. `./run_daily.sh`: hindsight momentum and trend (rebalancing and trend inputs changed).
-4. S2 2021-2024 `--paired` at 2 bps (and the 5 bps stress): the inside-bar target, the
+4. **Done** (section 2.1, "Rerun after the audit fixes"): unchanged trades and verdicts.
+   S2 2021-2024 `--paired` at 2 bps (and the 5 bps stress): the inside-bar target, the
    capital-time exposure and the new intervals all apply. This is the one that matters.
 5. `run_research.sh` / `run_ab.sh` for S1, S3, A, B, D only if a verdict is to be
    quoted again; they were dead on gross edge, which these fixes don't create.

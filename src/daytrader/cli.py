@@ -75,13 +75,22 @@ def _bar_source(path: Path) -> Iterator[BarSource]:
 
 def _backtest(args: argparse.Namespace, settings: Settings) -> None:
     control = _control(args, settings)
+    start, end = args.start, args.end
+    if start and end and end < start:
+        raise SystemExit("--end is before --start")
     with _bar_source(args.data) as source:
-        rule = _print_backtest(settings, source.bars(), args.journal)
+        days = [d for d in source.days() if (start is None or d >= start) and (end is None or d <= end)]
+        if not days:
+            raise SystemExit(f"no trading days in {args.data} between --start and --end")
+
+        def warmup():  # every earlier day in the file, orders off: lookbacks start full on --start
+            return source.bars(None, start - timedelta(days=1)) if start else ()
+
+        rule = _print_backtest(settings, source.bars(start, end), args.journal, warmup=warmup())
         if control is None:
             return
         name, control_settings = control
-        other = run_backtest(control_settings, source.bars())
-        days = source.days()
+        other = run_backtest(control_settings, source.bars(start, end), warmup=warmup())
     print(f"\n{name}")
     _print_result(other)
     incomplete = any(r.report.unresolved or r.report.late_held_bars for r in (rule, other))
@@ -129,8 +138,8 @@ def _demo(args: argparse.Namespace, settings: Settings) -> None:
     _print_backtest(settings, synthetic_bars(_symbols(args.symbols), args.days, seed=args.seed), args.journal)
 
 
-def _print_backtest(settings: Settings, bars, journal: str | None) -> BacktestResult:
-    result = run_backtest(settings, bars, journal or MEMORY)
+def _print_backtest(settings: Settings, bars, journal: str | None, *, warmup=()) -> BacktestResult:
+    result = run_backtest(settings, bars, journal or MEMORY, warmup=warmup)
     _print_result(result)
     return result
 
@@ -317,6 +326,7 @@ def _paper(args: argparse.Namespace, settings: Settings) -> None:
                     "used. Volume and dollar-volume rules (rvol_orb, ...) won't see the signals they were "
                     "tested on; --feed sip (Alpaca's paid live data) trades what was tested")
     feed = alpaca.BarStream(credentials, symbols, feed=args.feed)
+    asyncio.run(feed.check())  # a plan or key problem fails here, not after the warm-up
     journal_path = Path(args.journal) if args.journal else PAPER_JOURNAL
     with Journal(journal_path, mode="paper") as journal, Inbox(journal_path, busy_timeout=SESSION_BUSY_TIMEOUT) as inbox:
         engine = build_engine(settings, journal, resume=True)
@@ -383,6 +393,8 @@ def _parser() -> argparse.ArgumentParser:
     backtest = commands.add_parser("backtest", help="replay historical 1-minute bars from a CSV or a .db bar store")
     backtest.add_argument("data", type=Path, help=DATA_HELP)
     backtest.add_argument("--paired", action="store_true", help=PAIRED_HELP)
+    backtest.add_argument("--start", type=_date, help="first traded day; earlier days in the file only warm the strategy")
+    backtest.add_argument("--end", type=_date, help="last traded day, inclusive")
     backtest.add_argument(
         "--against", action="append", default=[], metavar="strategy.NAME.KEY=VALUE",
         help="paired run against this variant instead of the benchmark (repeatable), e.g. an ablation",

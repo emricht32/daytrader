@@ -208,3 +208,13 @@ def test_reconnects_after_network_errors():
 def test_unknown_feed_rejected():
     with pytest.raises(ValueError):
         BarStream(CREDS, ["AAPL"], feed="nasdaq")
+
+
+def test_check_surfaces_a_plan_error_and_disconnects():
+    refused = FakeSocket([CONNECTED, '[{"T":"error","code":409,"msg":"insufficient subscription"}]'])
+    stream = BarStream(CREDS, ["AAPL"], feed="sip", connect=fake_connect(refused))
+    with pytest.raises(AlpacaError, match="409: insufficient subscription"):
+        asyncio.run(stream.check())
+    ok = FakeSocket([CONNECTED, AUTHENTICATED, '[{"T":"subscription","bars":["AAPL"]}]'])
+    asyncio.run(BarStream(CREDS, ["AAPL"], feed="sip", connect=fake_connect(ok)).check())
+    assert [m["action"] for m in ok.sent] == ["auth", "subscribe"]
