@@ -67,12 +67,13 @@ def test_daily_bars_are_requested_as_1day_and_kept_at_midnight_et():
 
     def fake_get(url, headers):
         calls.append(parse_qs(urlparse(url).query))
-        return {"bars": {"SPY": [raw_bar("2026-01-05T05:00:00Z"), raw_bar("2026-01-06T05:00:00Z")]}}
+        days = ("2026-01-05", "2026-01-06", "2026-01-07")  # Alpaca's end is inclusive: the 7th comes back
+        return {"bars": {"SPY": [raw_bar(f"{day}T05:00:00Z") for day in days]}}
 
     start, end = datetime.combine(date(2026, 1, 5), time(0), ET), datetime.combine(date(2026, 1, 7), time(0), ET)
     bars = fetch_bars(CREDS, ["SPY"], start, end, timeframe="1Day", http_get=fake_get)
     assert calls[0]["timeframe"] == ["1Day"]
-    assert [b.ts.date() for b in bars] == [date(2026, 1, 5), date(2026, 1, 6)]  # not dropped as pre-market
+    assert [b.ts.date() for b in bars] == [date(2026, 1, 5), date(2026, 1, 6)]  # not pre-market; end excluded
     with pytest.raises(ValueError, match="timeframe"):
         fetch_bars(CREDS, ["SPY"], start, end, timeframe="1Hour", http_get=fake_get)
 

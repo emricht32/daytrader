@@ -130,7 +130,11 @@ def fetch_bars(
         raise ValueError(f"adjustment must be one of {ADJUSTMENTS}, got {adjustment!r}")
     if timeframe not in TIMEFRAMES:
         raise ValueError(f"timeframe must be one of {TIMEFRAMES}, got {timeframe!r}")
-    keep = _regular_session if timeframe == "1Min" else (lambda bar: True)
+    session = _regular_session if timeframe == "1Min" else (lambda bar: True)
+
+    def keep(bar: Bar) -> bool:  # Alpaca's end is inclusive: a daily bar stamped exactly at end came back
+        return bar.ts < end and session(bar)
+
     params: dict[str, str | int] = {
         "symbols": ",".join(symbols),
         "timeframe": timeframe,

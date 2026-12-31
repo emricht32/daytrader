@@ -39,7 +39,7 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
 | Strategy D `burst_scalp` | **NO-GO, no evidence vs benchmark** (section 2.1): -50.22% on 7,956 trades vs -50.92% for its benchmark. Gross about zero; costs are the whole loss. Treat it as dead. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
-| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Built, not yet run on real data.** A separate daily simulator (`daytrader daily`, README "Daily strategies"), each paired with its benchmark. Run `./run_daily.sh` once with the defaults; don't tune. |
+| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Run once (section 2.5).** Momentum: RULE BEATS BENCHMARK, +3,821% vs +557% over 2016-2026, but on 100 names picked in 2026 for being big, so hindsight selection is the likeliest source; **not credible until re-run on a point-in-time universe**. Trend: NO EVIDENCE on return, max drawdown -19.4% vs -33.8%, same Sharpe. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
@@ -240,6 +240,42 @@ adds a third interval, rule minus the benchmark scaled to the rule's turnover, a
 BEATS needs all three above zero plus 100+ rule trades. Re-reading A with this in mind: its
 +7.43 bps/day was already NO EVIDENCE; at the rule's ~24% exposure much of it is cash.
 Tests: `test_cash_cannot_beat_a_costly_benchmark`.
+
+### 2.5 Daily strategies, first run (`run_daily.sh` on `5867692`, 2026-12-30)
+
+Daily bars 2016-01-04 .. 2026-12-02 (2,745 days; the extra day past `--end` was a fetch
+bug, fixed: Alpaca's `end` is inclusive), the 100 `run_research.sh` names plus SPY,
+`--adjustment all`, $25k, defaults, no tuning.
+
+| Run (2 bps) | Return | CAGR | Vol | Sharpe | Max DD | Invested | Turnover |
+|---|---|---|---|---|---|---|---|
+| Momentum top 10 | +3,821.49% | +40.05% | 34.8% | 1.14 | -37.4% | 90% | 6.1x/yr |
+| Equal weight, all eligible | +557.40% | +18.87% | 20.9% | 0.93 | -34.7% | 90% | 0.4x/yr |
+| Trend (SPY > 200-day) | +166.34% | +9.41% | 11.7% | 0.83 | -19.4% | 78% | 4.9x/yr |
+| Hold SPY | +301.98% | +13.62% | 17.1% | 0.83 | -33.8% | 93% | 0.1x/yr |
+
+Momentum paired: daily diff +8.05 bps [+2.99, +13.10], 21-day blocks [+2.69, +13.22],
+same exposure the same (both 90% invested): **RULE BEATS BENCHMARK**. At 0 bps: +8.09 bps,
+the same verdict; costs barely matter at 6x a year. Trend paired: -1.81 bps [-4.80, +1.18]:
+**NO EVIDENCE**, as expected for a risk filter (same Sharpe, drawdown 19% vs 34%).
+
+**Why the momentum result is not yet credible.** The universe is today's 100 largest,
+most-traded names: NVDA, SMCI, PLTR, MSTR, COIN, AVGO, TSLA, ARM... picked in 2026
+*because* they became big. A stock that became big by 2026 mostly got there through long
+runs up, which is exactly what 12-1 momentum buys, and the equal-weight benchmark dilutes
+those runs over 100 names. So this setup favours momentum over its benchmark by
+construction. A 21-point-a-year excess return is also several times the published
+large-cap momentum premium (a few points a year), which points the same way. Inference,
+not measured: how much of the +8 bps a day is selection.
+
+Before believing it:
+1. **Point-in-time universe:** a broad list (e.g. ~1,000 names, delisted ones too if
+   Alpaca serves them), and each month-end only the top 100 by trailing dollar volume
+   *as of that date* are eligible. Rule and benchmark both use that universe.
+2. **Concentration:** how much of the difference comes from the top few names (a
+   per-symbol contribution report, or `--param 'ignored_symbols=["SPY","NVDA",...]'`).
+3. **Halves:** 2016-2020 and 2021-2026 separately; an effect that is real should show
+   in both.
 
 ## 3. What the engine gives a strategy
 
