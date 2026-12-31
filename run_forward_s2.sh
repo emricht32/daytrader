@@ -39,7 +39,7 @@ retry $DT fetch --symbols "$U,SPY" --start $WARM_FROM --end "$END" --feed sip --
 rm -f "$REPLAY"  # a backtest journal continues an existing account: start clean
 $DT --config $C --journal "$REPLAY" backtest "$DB" --paired --start $START | tee "$OUT/$END.txt"
 
-if [ -f "$LIVE" ]; then
+if [ -f "$LIVE" ] && command -v sqlite3 >/dev/null; then
   echo
   echo "LIVE vs REPLAY ($LIVE), rule trades by day; matched = same symbol and entry minute"
   sqlite3 -header -column "$REPLAY" "

@@ -79,10 +79,16 @@ Alpaca's documented v2 orders API.
 the ET clock is past 16:05 and nothing is open (no position, no pending entry); if
 something is, it keeps running, keeps requesting the exit and warns once a minute until it
 is flat. On a day the market is closed it exits at once. `./install_paper_s2_schedule.sh`
-installs a macOS launchd job that runs `run_paper_s2.sh` (which uses `--stop-after 16:05`)
-every weekday at 08:50 ET, in your Mac's local time; `--uninstall` removes it. The Mac must
-be awake then: a job launchd runs late, after 09:30 ET, has missed S2's opening range and
-won't trade that day.
+schedules `run_paper_s2.sh` (which uses `--stop-after 16:05`) every weekday at 08:50 ET;
+`--uninstall` removes it. Install it on **one** machine: two sessions would trade the
+same paper account.
+* **macOS:** a launchd job, in your Mac's local time. The Mac must be awake then: a job
+  launchd runs late, after 09:30 ET, has missed S2's opening range and won't trade that day.
+* **Linux** (an always-on box is the better host): two systemd user timers on New York
+  time (systemd 235+), the session at 08:50 ET and `run_forward_s2.sh` at 16:30 ET, with
+  lingering enabled so they run without a login. Stopping the service sends SIGINT, like
+  Ctrl-C. Logs: `journalctl --user -u daytrader-paper-s2`. Needs `uv sync`, the `.env`
+  keys, and `sqlite3` for the live-vs-replay table.
 
 **Paper trading S2:** `./run_paper_s2.sh` runs the frozen `configs/rvol_orb.toml` on the
 `run_research.sh` names plus SPY with Alpaca paper orders (`BROKER=sim` for simulated
