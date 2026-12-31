@@ -99,10 +99,21 @@ class DailyResult:
 
 
 def simulate(
-    strategy: DailyStrategy, bars: Iterable[Bar], *, starting_cash: float = 25_000.0, slippage_bps: float = 2.0
+    strategy: DailyStrategy,
+    bars: Iterable[Bar],
+    *,
+    starting_cash: float = 25_000.0,
+    slippage_bps: float = 2.0,
+    start: date | None = None,
+    end: date | None = None,
 ) -> DailyResult:
+    """Run ``strategy`` over daily ``bars`` (in day order). With ``start``, earlier days only
+    fill the strategy's history (orders off), and the account opens on ``start`` holding
+    whatever the strategy last targeted, bought at that day's open. ``end`` is the last day."""
     if starting_cash <= 0 or slippage_bps < 0:
         raise ValueError("starting_cash must be > 0 and slippage_bps >= 0")
+    if start and end and end < start:
+        raise ValueError(f"end {end} is before start {start}")
     slip = slippage_bps / 10_000
     history, cash, shares, last_close = History(), starting_cash, defaultdict(float), {}
     pending: dict[str, float] | None = None
@@ -111,6 +122,15 @@ def simulate(
     trades = rebalances = 0
     equity = starting_cash
     for day, today in _by_day(bars):
+        if end and day > end:
+            break
+        if start and day < start:  # warm-up: the strategy sees the day, the account doesn't exist yet
+            history.add(day, today)
+            target = strategy.target(day, history)
+            if target is not None:
+                _check_target(target)
+                pending = target or None
+            continue
         traded = 0.0
         if pending is not None:
             opens = {s: b.open for s, b in today.items()}

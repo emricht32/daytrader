@@ -490,7 +490,7 @@ markets work on a longer clock, so `daily` is a separate, much simpler simulator
 
 | Strategy | Rule | Benchmark |
 |---|---|---|
-| `momentum` | Cross-sectional 12-1 momentum (Jegadeesh & Titman 1993). On the last trading day of each month, every stock with a close today, 21 and 252 sessions ago, price ≥ $5 and 63-session median dollar volume ≥ $25M is scored by its return from 252 to 21 sessions ago (the latest month is skipped: it tends to reverse). Hold the top `top_n` (10), equal weight. | The same eligible stocks, all of them, equal weight, rebalanced on the same days. |
+| `momentum` | Cross-sectional 12-1 momentum (Jegadeesh & Titman 1993). On the last trading day of each month, every stock with a close today, 21 and 252 sessions ago, price ≥ $5 and 63-session median dollar volume ≥ $25M (with `universe_size` N: only the N most-traded that day) is scored by its return from 252 to 21 sessions ago (the latest month is skipped: it tends to reverse). Hold the top `top_n` (10), equal weight. | The same eligible stocks, all of them, equal weight, rebalanced on the same days. |
 | `trend` | Hold SPY while its close is above its 200-day average, cash otherwise (Faber 2007). | Hold SPY from the same day (the first close with 200 days of history). |
 
 ```sh
@@ -504,9 +504,9 @@ uv run daytrader --set paper.slippage_bps=0 daily data/daily.csv --strategy tren
 
 Read before trusting a number:
 
-* **Survivorship.** The universe is today's 100 names. Over ten years that flatters
-  momentum and its benchmark alike (the losers that dropped out aren't there), and the
-  paired difference less so, but not to zero.
+* **Hindsight universe.** `run_daily.sh` uses today's 100 names. Stocks that became big
+  by 2026 mostly got there through long climbs, which is what momentum buys, so that run
+  favours momentum by construction. Use the point-in-time universe below for any verdict.
 * **Unverified:** whether Alpaca's daily open includes pre-market prints. If it does, the
   next-open fill is slightly optimistic for both arms.
 * **The trend filter is a risk control, not a return engine.** Its published benefit is a
@@ -520,6 +520,39 @@ Read before trusting a number:
   paired verdict doesn't call it skill.
 * `--param` changes a strategy setting; `benchmark` can't be set, the benchmark always
   runs alongside. Don't tune: run the defaults once.
+* `--start`/`--end` limit the measured days; days before `--start` only warm the
+  strategy, and the account opens holding its latest target.
+
+### Point-in-time universe (`daytrader universe`)
+
+```sh
+uv run daytrader universe --start 2016-01-01 --end 2026-12-01 --out data/universe.csv
+uv run daytrader daily data/universe.csv --strategy momentum --param universe_size=100
+# or ./run_universe.sh: build once (resumable), then the full period, each half, and 0 bps
+```
+
+1. **Assets:** every US equity Alpaca lists, active **and delisted**. Out: NYSE Arca and
+   Cboe listings (ETFs), and names matching ETF/ETN/fund/warrant/unit/right/preferred/
+   note/SPAC patterns or ETF issuers (iShares, ProShares, Direxion...). A heuristic:
+   every decision is in `universe.assets.csv` for review. OTC stays in: a company that
+   fell from Nasdaq to OTC is the loser a today's-winners list leaves out.
+2. **Bars:** daily, `--adjustment all`, in batches of 100 saved under
+   `universe.parts/`; rerun the same command to resume. A malformed bar is skipped and
+   listed in `universe.json`, not fatal.
+3. **Pre-filter:** a stock is kept if its 63-session median dollar volume *ever* reached
+   `--min-dollar-volume` ($50M). It looks at the whole period, but only drops stocks that
+   could never have made the universe, so it can't leak the future, **if** the threshold
+   is below every month end's cut-off. `daily` checks this and prints the lowest
+   cut-off, with a WARNING if the file's pre-filter was above it.
+4. **Selection:** with `universe_size=N`, each month end only the N stocks with the
+   highest 63-session median dollar volume *as of that day* (price ≥ $5) are eligible,
+   for the rule and the benchmark alike.
+
+Still not handled: a delisted ticker later reused by another company is fetched under one
+symbol (Alpaca's mapping, unverified); stocks Alpaca has no history for are absent; and
+delisting returns (the last move to zero) are missing when the final bars are.
+Synthetic check: 801 symbols, 1.2M bars, 148 MB CSV: 12 s and 314 MB of memory for both
+arms.
 
 ## Architecture
 

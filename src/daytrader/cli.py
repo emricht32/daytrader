@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import logging
 import sys
 from collections.abc import Iterator
@@ -14,12 +15,12 @@ from dataclasses import replace
 from datetime import datetime, time, timedelta
 from functools import partial
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import TextIO
 
 from daytrader.config import Settings, apply_overrides, load_dotenv, load_settings, override, toml_value
 from daytrader.control import SESSION_BUSY_TIMEOUT, Inbox
-from daytrader.feeds import BarSource, BarStore, MemoryBars, is_store, load_csv, save_csv, synthetic_bars
+from daytrader.feeds import BarSource, BarStore, MemoryBars, is_store, iter_csv, load_csv, save_csv, synthetic_bars
 from daytrader.journal import MEMORY, Journal
 from daytrader.market import ET
 from daytrader.metrics import format_report
@@ -199,19 +200,80 @@ def _daily(args: argparse.Namespace, settings: Settings) -> None:
         except ValueError:
             params[key.strip()] = text.strip()
     config = override(config_cls(), params)
-    bars = load_csv(args.data)
-    run = partial(daily.simulate, bars=bars, starting_cash=settings.paper.starting_cash,
-                  slippage_bps=settings.paper.slippage_bps)
-    rule = run(daily.build(args.strategy, config))
-    control = run(daily.build(args.strategy, replace(config, benchmark=True)))
+    rule_strategy = daily.build(args.strategy, config)
+    run = partial(daily.simulate, starting_cash=settings.paper.starting_cash, slippage_bps=settings.paper.slippage_bps,
+                  start=args.start, end=args.end)
+    rule = run(rule_strategy, iter_csv(args.data))  # streamed: a universe file can be too big for memory
+    control = run(daily.build(args.strategy, replace(config, benchmark=True)), iter_csv(args.data))
     if not rule.days:
-        raise SystemExit(f"no bars in {args.data}")
+        raise SystemExit(f"no bars in {args.data}" + (" in the --start/--end range" if args.start or args.end else ""))
     print(f"{args.strategy} {rule.days[0]} .. {rule.days[-1]}, {len(rule.days)} days, "
           f"slippage {settings.paper.slippage_bps:g} bps per side, starting cash ${settings.paper.starting_cash:,.0f}")
+    if getattr(config, "universe_size", 0):
+        print(_universe_check(rule_strategy.cutoffs, config.universe_size, daily.load_meta(args.data)))
     print(daily.format_stats("Rule", rule))
     print(daily.format_stats("Benchmark", control))
     print()
     print(daily.compare_daily(rule, control))
+
+
+def _universe_check(cutoffs: list, size: int, meta: dict | None) -> str:
+    """Was the file's pre-filter loose enough? Every month end's Nth-ranked stock must have
+    been liquid enough to survive it, or stocks that belonged in the universe are missing."""
+    if not cutoffs:
+        return f"Universe        WARNING: never {size} liquid stocks on a month end; every month used all of them"
+    day, lowest = min(cutoffs, key=lambda c: c[1])
+    line = f"Universe        top {size} by 63-day median dollar volume, {len(cutoffs)} month ends; lowest cut-off ${lowest / 1e6:,.1f}M ({day})"
+    floor = (meta or {}).get("min_dollar_volume")
+    if floor is None:
+        return line + "\n                WARNING: not a `daytrader universe` file: the stocks in it were chosen some other way (hindsight?)"
+    if lowest < floor:
+        return line + (f"\n                WARNING: below the file's ${floor / 1e6:,.1f}M pre-filter: stocks that belonged in the "
+                       "universe may be missing. Rebuild with a lower --min-dollar-volume")
+    return line + f", above the file's ${floor / 1e6:,.1f}M pre-filter"
+
+
+def _universe(args: argparse.Namespace, settings: Settings) -> None:
+    from daytrader.daily.universe import build_universe, stock_assets
+    from daytrader.feeds import alpaca
+
+    credentials = alpaca.Credentials.from_env()
+    decisions = stock_assets(alpaca.fetch_assets(credentials, **({"url": args.assets_url} if args.assets_url else {})))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.with_suffix(".assets.csv").open("w", newline="") as handle:  # every filter decision, for review
+        writer = csv.writer(handle)
+        writer.writerow(("symbol", "name", "exchange", "status", "excluded"))
+        writer.writerows((d.symbol, d.name, d.exchange, d.status, d.reason) for d in decisions)
+    symbols = [d.symbol for d in decisions if d.kept]
+    print(f"{len(decisions)} assets, {len(symbols)} look like stocks "
+          f"({sum(d.status != 'active' for d in decisions if d.kept)} delisted); decisions in {args.out.with_suffix('.assets.csv')}")
+    fetch = partial(
+        alpaca.fetch_bars, credentials,
+        start=datetime.combine(args.start, time(0), ET),
+        end=datetime.combine(args.end + timedelta(days=1), time(0), ET),
+        feed=args.feed, adjustment=args.adjustment, timeframe="1Day",
+    )
+
+    def fetch_batch(batch: list[str], on_bad_bar) -> list:
+        for attempt in range(6):  # rate limits and server hiccups over thousands of requests
+            try:
+                return fetch(batch, on_bad_bar=on_bad_bar)
+            except (alpaca.AlpacaError, OSError) as exc:
+                if attempt == 5 or (isinstance(exc, alpaca.AlpacaError) and not _transient(exc)):
+                    raise
+                log.warning("batch failed (%s), retrying in 60s", exc)
+                sleep(60)
+        raise AssertionError("unreachable")
+
+    meta = {"start": args.start, "end": args.end, "feed": args.feed, "adjustment": args.adjustment}
+    summary = build_universe(fetch_batch, symbols, args.out, min_dollar_volume=args.min_dollar_volume, meta=meta,
+                             batch_size=args.batch_size, progress=lambda line: print(line, flush=True))
+    print(f"{summary['symbols_kept']} of {summary['symbols_with_bars']} stocks with bars kept, "
+          f"{summary['bars']} bars in {args.out}; {len(summary['bad_bars'])} bad bars skipped")
+
+
+def _transient(exc: Exception) -> bool:
+    return any(f"returned {code}" in str(exc) for code in (429, 500, 502, 503, 504))
 
 
 def _paper(args: argparse.Namespace, settings: Settings) -> None:
@@ -323,7 +385,25 @@ def _parser() -> argparse.ArgumentParser:
         "--param", action="append", default=[], metavar="KEY=VALUE",
         help="override one strategy setting, repeatable, e.g. --param top_n=20 (costs: --set paper.slippage_bps=1)",
     )
+    daily_cmd.add_argument("--start", type=_date, help="first day of the account (earlier days only warm the strategy)")
+    daily_cmd.add_argument("--end", type=_date, help="last day, inclusive")
     daily_cmd.set_defaults(handler=_daily)
+
+    universe = commands.add_parser(
+        "universe", help="daily bars for every US stock Alpaca lists (delisted too), kept if ever liquid, for daily"
+    )
+    universe.add_argument("--start", type=_date, required=True, help="YYYY-MM-DD")
+    universe.add_argument("--end", type=_date, required=True, help="YYYY-MM-DD, inclusive")
+    universe.add_argument("--out", type=Path, default=Path("data/universe.csv"), help="day-ordered CSV (+ .json, .assets.csv)")
+    universe.add_argument(
+        "--min-dollar-volume", type=float, default=50_000_000.0,
+        help="keep a stock if its 63-session median dollar volume ever reached this (default $50M)",
+    )
+    universe.add_argument("--batch-size", type=int, default=100, help="symbols per request batch (default 100)")
+    universe.add_argument("--feed", choices=["sip", "iex"], default="sip")
+    universe.add_argument("--adjustment", choices=["raw", "split", "dividend", "all"], default="all")
+    universe.add_argument("--assets-url", help="Alpaca asset list URL (default paper-api; live keys need api.alpaca.markets)")
+    universe.set_defaults(handler=_universe)
 
     paper = commands.add_parser("paper", help="paper trade live Alpaca minute bars with the built-in paper broker")
     paper.add_argument("--symbols", required=True)

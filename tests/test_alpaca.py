@@ -9,7 +9,9 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from websockets.exceptions import ConnectionClosedError
 
-from daytrader.feeds.alpaca import AlpacaError, BarStream, Credentials, fetch_bars, parse_bar, parse_stream_message
+from daytrader.feeds.alpaca import (
+    AlpacaError, BarStream, Credentials, fetch_assets, fetch_bars, parse_bar, parse_stream_message,
+)
 from daytrader.market import ET
 
 CREDS = Credentials("key-id", "secret")
@@ -95,6 +97,33 @@ def test_a_zero_vwap_is_unknown_not_a_bad_bar():
 def test_a_malformed_trade_count_or_vwap_rejects_the_bar(bad):
     with pytest.raises(ValueError):
         parse_bar("AAPL", raw_bar("2026-01-05T14:30:00Z") | bad)
+
+
+def test_a_bad_bar_can_be_reported_and_skipped_instead_of_stopping_the_fetch():
+    page = {"bars": {"AAA": [raw_bar("2026-01-05T05:00:00Z"), raw_bar("2026-01-06T05:00:00Z") | {"vw": -1}],
+                     "BBB": [raw_bar("2026-01-05T05:00:00Z")]}}
+    start, end = datetime.combine(date(2026, 1, 5), time(0), ET), datetime.combine(date(2026, 1, 7), time(0), ET)
+    bad = []
+    bars = fetch_bars(CREDS, ["AAA", "BBB"], start, end, timeframe="1Day", http_get=lambda url, headers: page,
+                      on_bad_bar=lambda symbol, exc: bad.append(symbol))
+    assert [(b.symbol, b.ts.date()) for b in bars] == [("AAA", date(2026, 1, 5)), ("BBB", date(2026, 1, 5))]
+    assert bad == ["AAA"]
+    with pytest.raises(ValueError, match="vwap"):
+        fetch_bars(CREDS, ["AAA"], start, end, timeframe="1Day", http_get=lambda url, headers: page)
+
+
+def test_the_asset_list_includes_delisted_stocks():
+    queries = []
+
+    def fake_get(url, headers):
+        query = parse_qs(urlparse(url).query)
+        queries.append(query)
+        return [{"symbol": "AAPL" if query["status"] == ["active"] else "BBBY"}]
+
+    assert [a["symbol"] for a in fetch_assets(CREDS, http_get=fake_get)] == ["AAPL", "BBBY"]
+    assert [q["status"] for q in queries] == [["active"], ["inactive"]] and queries[0]["asset_class"] == ["us_equity"]
+    with pytest.raises(AlpacaError, match="not a list"):
+        fetch_assets(CREDS, http_get=lambda url, headers: {"message": "forbidden"})
 
 
 # -- WebSocket stream -----------------------------------------------------

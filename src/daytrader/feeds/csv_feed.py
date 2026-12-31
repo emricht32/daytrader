@@ -7,7 +7,7 @@ Timestamps are ISO 8601 bar *start* times. Naive timestamps are treated as US/Ea
 from __future__ import annotations
 
 import csv
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -19,19 +19,25 @@ COLUMNS = (*REQUIRED_COLUMNS, "volume", "trades", "vwap")
 
 
 def load_csv(path: Path) -> list[Bar]:
+    bars = list(iter_csv(path))
+    bars.sort(key=lambda bar: (bar.ts, bar.symbol))
+    return bars
+
+
+def iter_csv(path: Path) -> Iterator[Bar]:
+    """The file's bars one at a time, in file order (``load_csv`` sorts; this doesn't).
+    For files too big to hold in memory that are already in time order."""
     with path.open(newline="") as handle:
         reader = csv.DictReader(handle)
         missing = set(REQUIRED_COLUMNS) - set(reader.fieldnames or ())
         if missing:
             raise ValueError(f"{path}: missing columns {sorted(missing)}")
-        bars = []
         for line, row in enumerate(reader, start=2):  # line 1 is the header
             try:
-                bars.append(_parse(row))
+                bar = _parse(row)
             except ValueError as exc:
                 raise ValueError(f"{path}:{line}: {exc}") from None
-    bars.sort(key=lambda bar: (bar.ts, bar.symbol))
-    return bars
+            yield bar
 
 
 def save_csv(bars: Iterable[Bar], path: Path) -> int:

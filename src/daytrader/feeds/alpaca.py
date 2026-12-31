@@ -26,6 +26,8 @@ from daytrader.models import Bar
 log = logging.getLogger(__name__)
 
 BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
+# the asset list lives on the trading API; paper keys use paper-api, live keys api.alpaca.markets
+ASSETS_URL = "https://paper-api.alpaca.markets/v2/assets"
 STREAM_URLS = {
     "iex": "wss://stream.data.alpaca.markets/v2/iex",  # free plan
     "sip": "wss://stream.data.alpaca.markets/v2/sip",  # paid plan
@@ -33,7 +35,7 @@ STREAM_URLS = {
 }
 PAGE_LIMIT = 10_000
 
-HttpGet = Callable[[str, Mapping[str, str]], dict]
+HttpGet = Callable[[str, Mapping[str, str]], dict | list]
 
 
 ADJUSTMENTS = ("raw", "split", "dividend", "all")
@@ -96,7 +98,7 @@ def _raise_if_error(item: Mapping) -> None:
 # -- historical bars (REST) -----------------------------------------------
 
 
-def _http_get(url: str, headers: Mapping[str, str]) -> dict:
+def _http_get(url: str, headers: Mapping[str, str]) -> dict | list:
     request = urllib.request.Request(url, headers=dict(headers))
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -116,6 +118,7 @@ def fetch_bars(
     adjustment: str = "split",
     timeframe: str = "1Min",
     http_get: HttpGet = _http_get,
+    on_bad_bar: Callable[[str, ValueError], None] | None = None,
 ) -> list[Bar]:
     """Regular-session 1-minute bars in [start, end), sorted by time; or with ``timeframe``
     "1Day", Alpaca's daily bars (stamped midnight ET, so ``trading_day`` is their date).
@@ -125,6 +128,10 @@ def fetch_bars(
     "dividend". Every bar in one file must use one adjustment.
 
     The free plan serves historical SIP data except for the most recent 15 minutes.
+
+    A malformed bar raises ValueError, unless ``on_bad_bar`` is given: then it gets the
+    symbol and the error and the bar is skipped (a gap, as if it never traded). For broad
+    universes, where one bad print in thousands of symbols must not stop the fetch.
     """
     if adjustment not in ADJUSTMENTS:
         raise ValueError(f"adjustment must be one of {ADJUSTMENTS}, got {adjustment!r}")
@@ -149,7 +156,16 @@ def fetch_bars(
     while True:
         page = http_get(f"{BARS_URL}?{urllib.parse.urlencode(params)}", credentials.headers)
         for symbol, raw_bars in (page.get("bars") or {}).items():
-            bars.extend(bar for bar in (parse_bar(symbol, raw) for raw in raw_bars) if keep(bar))
+            for raw in raw_bars:
+                try:
+                    bar = parse_bar(symbol, raw)
+                except ValueError as exc:
+                    if on_bad_bar is None:
+                        raise
+                    on_bad_bar(symbol, exc)
+                    continue
+                if keep(bar):
+                    bars.append(bar)
         token = page.get("next_page_token")
         if not token:
             break
@@ -157,6 +173,18 @@ def fetch_bars(
         log.info("fetched %d bars so far", len(bars))
     bars.sort(key=lambda bar: (bar.ts, bar.symbol))
     return bars
+
+
+def fetch_assets(credentials: Credentials, *, url: str = ASSETS_URL, http_get: HttpGet = _http_get) -> list[dict]:
+    """Every US equity Alpaca lists, active and inactive (delisted), as Alpaca's asset
+    records (``symbol``, ``name``, ``exchange``, ``status``, ...)."""
+    assets: list[dict] = []
+    for status in ("active", "inactive"):
+        page = http_get(f"{url}?{urllib.parse.urlencode({'status': status, 'asset_class': 'us_equity'})}", credentials.headers)
+        if not isinstance(page, list):
+            raise AlpacaError(f"Alpaca assets API returned {type(page).__name__}, not a list")
+        assets.extend(page)
+    return assets
 
 
 def _regular_session(bar: Bar) -> bool:

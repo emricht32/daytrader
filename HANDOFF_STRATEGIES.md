@@ -3,7 +3,7 @@
 The current-state document. The other `HANDOFF_*.md` files are earlier rounds of independent
 review of the engine (validation, recheck, responses), kept for their history.
 
-Verify, don't trust: every claim below can be checked with `uv run pytest -q` (451 tests,
+Verify, don't trust: every claim below can be checked with `uv run pytest -q` (465 tests,
 about 15 s) and the commands quoted. In a sandbox that blocks loopback sockets,
 `tests/test_logging.py::test_logs_never_contain_credentials` hangs (its stream reconnects
 forever). It hangs the same way on `4a0bc80`, so it isn't caused by this change. Deselect
@@ -39,7 +39,7 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
 | Strategy D `burst_scalp` | **NO-GO, no evidence vs benchmark** (section 2.1): -50.22% on 7,956 trades vs -50.92% for its benchmark. Gross about zero; costs are the whole loss. Treat it as dead. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
-| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Run once (section 2.5).** Momentum: RULE BEATS BENCHMARK, +3,821% vs +557% over 2016-2026, but on 100 names picked in 2026 for being big, so hindsight selection is the likeliest source; **not credible until re-run on a point-in-time universe**. Trend: NO EVIDENCE on return, max drawdown -19.4% vs -33.8%, same Sharpe. |
+| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Run once (section 2.5).** Momentum: RULE BEATS BENCHMARK, +3,821% vs +557% over 2016-2026, but on 100 names picked in 2026 for being big, so hindsight selection is the likeliest source; **not credible until re-run on a point-in-time universe** (built: `./run_universe.sh`). Trend: NO EVIDENCE on return, max drawdown -19.4% vs -33.8%, same Sharpe. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
@@ -269,13 +269,18 @@ large-cap momentum premium (a few points a year), which points the same way. Inf
 not measured: how much of the +8 bps a day is selection.
 
 Before believing it:
-1. **Point-in-time universe:** a broad list (e.g. ~1,000 names, delisted ones too if
-   Alpaca serves them), and each month-end only the top 100 by trailing dollar volume
-   *as of that date* are eligible. Rule and benchmark both use that universe.
-2. **Concentration:** how much of the difference comes from the top few names (a
-   per-symbol contribution report, or `--param 'ignored_symbols=["SPY","NVDA",...]'`).
-3. **Halves:** 2016-2020 and 2021-2026 separately; an effect that is real should show
-   in both.
+1. **Point-in-time universe: built, not yet run.** `daytrader universe` fetches every US
+   stock Alpaca lists (delisted too), keeps the ever-liquid ones, and `--param
+   universe_size=100` makes only the 100 most-traded stocks at each month end eligible,
+   for both arms (README "Point-in-time universe"). Run `./run_universe.sh` once: full
+   period, each half, and 0 bps. Check its `Universe` line has no WARNING.
+2. **Concentration: done (owner's run).** Without NVDA, SMCI, MSTR, PLTR, TSLA, COIN, AVGO
+   and ARM in either arm: +1,327.33% vs +504.21%, Sharpe 0.94 vs 0.92, daily diff +4.27
+   bps [-0.15, +8.70], blocks [-0.09, +8.42]: **NO EVIDENCE**. Eight hindsight names carry
+   about half the edge, the rest isn't significant, and risk-adjusted the two arms are
+   about equal. The other 91 names are still a hindsight list.
+3. **Halves:** 2016-2021H1 and 2021H2-2026 separately (`daily --start/--end`, in
+   `run_universe.sh`); an effect that is real should show in both.
 
 ## 3. What the engine gives a strategy
 

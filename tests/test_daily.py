@@ -154,7 +154,7 @@ def test_12_1_momentum_ranks_by_the_return_that_skips_the_last_month():
     strategy = Momentum(MomentumConfig(top_n=2))
     assert strategy.score("AAA", h) == pytest.approx(1.002**231 - 1)  # 21 to 252 sessions back
     assert strategy.score("FFF", h) == pytest.approx(0.0)  # its jump is inside the skipped month
-    assert {s: strategy.score(s, h) for s in ("CHEAP", "THIN", "SPY")} == dict.fromkeys(("CHEAP", "THIN", "SPY"))
+    assert strategy.universe(day, h) == ["AAA", "BBB", "CCC", "FFF"]  # not CHEAP (< $5), THIN ($100k a day), SPY
     assert strategy.target(day, h) == {"AAA": 0.5, "BBB": 0.5}
     benchmark = Momentum(MomentumConfig(benchmark=True))
     assert benchmark.target(day, h) == dict.fromkeys(["AAA", "BBB", "CCC", "FFF"], 0.25)
