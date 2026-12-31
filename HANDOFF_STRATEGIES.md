@@ -39,7 +39,7 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
 | Strategy D `burst_scalp` | **NO-GO, no evidence vs benchmark** (section 2.1): -50.22% on 7,956 trades vs -50.92% for its benchmark. Gross about zero; costs are the whole loss. Treat it as dead. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
-| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Run once (section 2.5).** Momentum: RULE BEATS BENCHMARK, +3,821% vs +557% over 2016-2026, but on 100 names picked in 2026 for being big, so hindsight selection is the likeliest source; **not credible until re-run on a point-in-time universe** (built: `./run_universe.sh`). Trend: NO EVIDENCE on return, max drawdown -19.4% vs -33.8%, same Sharpe. |
+| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Momentum: NO EVIDENCE on a point-in-time universe** (section 2.5): +754.58% vs +241.01%, daily diff +5.85 bps [-0.79, +12.50], at twice the volatility and the same Sharpe (0.69 vs 0.66); no evidence in either half. The hindsight-list win is gone. Trend: NO EVIDENCE on return, max drawdown -19.4% vs -33.8%, same Sharpe: a risk control, not an edge. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
@@ -281,6 +281,34 @@ Before believing it:
    about equal. The other 91 names are still a hindsight list.
 3. **Halves:** 2016-2021H1 and 2021H2-2026 separately (`daily --start/--end`, in
    `run_universe.sh`); an effect that is real should show in both.
+
+**Point-in-time universe (owner's `run_universe.sh` on `5f07c75`, 2026-12-30).** Every US
+stock Alpaca lists, delisted too, kept if ever liquid ($50M pre-filter); each month end
+the 100 most-traded as of that day. The `Universe` check passed: the lowest cut-off was
+$221.8M (2016-08-31), far above the pre-filter, so the filter dropped nothing that
+belonged.
+
+| Run (2 bps) | Rule | Benchmark | Vol | Sharpe | Max DD | Daily diff, 95% | Verdict |
+|---|---|---|---|---|---|---|---|
+| 2016-2026 | +754.58% | +241.01% | 40.9% / 20.4% | 0.69 / 0.66 | -63.2% / -34.1% | +5.85 [-0.79, +12.50] | NO EVIDENCE |
+| to 2021-06-30 | +277.16% | +123.06% | 31.9% / 18.7% | 0.92 / 0.87 | -50.9% / -32.6% | +5.12 [-1.76, +12.00] | NO EVIDENCE |
+| from 2021-07-01 | +136.38% | +54.63% | 49.5% / 22.6% | 0.57 / 0.47 | -56.4% / -35.7% | +6.99 [-4.63, +18.61] | NO EVIDENCE |
+| 2016-2026, 0 bps | +767.47% | +242.32% | 40.9% / 20.4% | 0.69 / 0.66 | -63.1% / -34.1% | +5.90 [-0.75, +12.54] | NO EVIDENCE |
+
+What it says:
+- **The hindsight list made the edge.** On the 2026 list momentum beat its benchmark
+  (+8.05 bps/day, significant); on a point-in-time universe it doesn't, in the full
+  period or either half.
+- **The extra return is extra risk.** The rule runs at twice the benchmark's volatility,
+  with a -63% drawdown, for the same Sharpe. Ten concentrated, high-beta names earn
+  more in a rising market and lose more in a falling one. The paired "same exposure"
+  line matches invested fraction (both 90%), not volatility, so it can't see this.
+- **Costs are irrelevant here** (0 vs 2 bps changes almost nothing); this is not a
+  cost problem.
+- Known gaps, unchanged: ticker reuse and missing delisting returns. The second cuts the
+  other way: the benchmark holds the losers momentum avoids, so their missing final
+  drops flatter the benchmark and the true difference could be somewhat larger. It
+  wouldn't change the volatility point. Not measured.
 
 ## 3. What the engine gives a strategy
 
