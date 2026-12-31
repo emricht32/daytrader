@@ -39,7 +39,7 @@ it there: `--deselect tests/test_logging.py::test_logs_never_contain_credentials
 | Strategy B `big_print_momentum` | **NO-GO, no evidence vs benchmark** (section 2.1): +2.65%, 208 trades; the size ranking adds nothing over return ranking. |
 | Strategy D `burst_scalp` | **NO-GO, no evidence vs benchmark** (section 2.1): -50.22% on 7,956 trades vs -50.92% for its benchmark. Gross about zero; costs are the whole loss. Treat it as dead. |
 | Strategy C | **Spec frozen** (README section C), not built. Build only with its matched-basket acceptance test first. |
-| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Momentum: NO EVIDENCE on a point-in-time universe** (section 2.5): +754.58% vs +241.01%, daily diff +5.85 bps [-0.79, +12.50], at twice the volatility and the same Sharpe (0.69 vs 0.66); no evidence in either half. The hindsight-list win is gone. Trend: NO EVIDENCE on return, max drawdown -19.4% vs -33.8%, same Sharpe: a risk control, not an edge. |
+| Daily `momentum` (12-1) and `trend` (SPY 200-day) | **Momentum: NO EVIDENCE**, plain and volatility-managed, on a point-in-time universe (section 2.5). Plain: twice the benchmark's volatility, same Sharpe. Managed (same volatility): Sharpe 0.86 vs 0.66, daily diff +1.67 bps [-1.44, +4.78]; better in both halves, not significant. Trend: NO EVIDENCE on return, max drawdown -19.4% vs -33.8%, same Sharpe: a risk control, not an edge. |
 | Scaling past a handful of symbols | **Done and measured at 100 symbols** (section 6): the `.db` bar store streams from disk at a flat ~43 MB peak. A point-in-time universe is still missing. |
 
 Commits since the validation round: `56d5dee` (strategy support), `421c587` (S1),
@@ -305,10 +305,28 @@ What it says:
   line matches invested fraction (both 90%), not volatility, so it can't see this.
 - **Costs are irrelevant here** (0 vs 2 bps changes almost nothing); this is not a
   cost problem.
-- **Next (owner's choice): volatility-managed momentum, built, not yet run.**
-  `--param vol_managed=true` scales the picks to the benchmark basket's 126-session
-  volatility (never above 1), fixed in advance. `./run_vol_momentum.sh` runs it once on
-  the same universe file. If it isn't RULE BEATS there, momentum is done.
+- **Volatility-managed momentum (owner's `run_vol_momentum.sh` on `6fcaeb4`): NO EVIDENCE.**
+  The scaling worked: picks held at 55% of equity on average (22-100%), volatility 20.3%
+  vs the benchmark's 20.4%.
+
+  | Run (2 bps) | Rule | Benchmark | Sharpe | Max DD | Daily diff, 95% | Same exposure, 95% |
+  |---|---|---|---|---|---|---|
+  | 2016-2026 | +440.00% | +241.01% | 0.86 / 0.66 | -37.8% / -34.1% | +1.67 [-1.44, +4.78] | +3.92 [+0.81, +7.03] |
+  | to 2021-06-30 | +192.99% | +123.06% | 1.12 / 0.87 | -22.0% / -32.6% | +2.00 [-2.26, +6.27] | +4.60 [+0.37, +8.82] |
+  | from 2021-07-01 | +85.32% | +54.63% | 0.64 / 0.47 | -30.3% / -35.7% | +1.24 [-3.36, +5.85] | +3.20 [-1.41, +7.81] |
+  | 2016-2026, 0 bps | +444.87% | +242.32% | 0.87 / 0.66 | -37.7% / -34.1% | +1.69 [-1.42, +4.80] | +3.95 [+0.84, +7.05] |
+
+  - At equal volatility the daily difference is the fair test, and it includes zero
+    (t 1.05). By the rule set before the run, momentum is done.
+  - **The "same exposure" interval above zero is not evidence here.** It scales the
+    benchmark by invested fraction (x0.57), which leaves it at about 11-12% volatility
+    against the rule's 20%: the rule's extra market exposure alone is worth roughly 2
+    bps a day (inference: 0.43 x the benchmark's ~4.5 bps/day). That is why RULE BEATS
+    needs all three intervals. For daily strategies that hold cash, a volatility-matched
+    line would be the right third interval; not built.
+  - The direction is consistent: a higher Sharpe in both halves (+0.25, +0.17), in line
+    with the published result. Ten years can't confirm a Sharpe gap that size, and
+    Alpaca's history starts in 2016, so this data can't settle it.
 - Known gaps, unchanged: ticker reuse and missing delisting returns. The second cuts the
   other way: the benchmark holds the losers momentum avoids, so their missing final
   drops flatter the benchmark and the true difference could be somewhat larger. It
